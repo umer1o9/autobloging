@@ -206,6 +206,6 @@ Select a website under **Websites** to resync its public pages, browse/download 
 
 The `/mcp` endpoint supports separate read and management bearer credentials tied to an existing account, with optional website restrictions. See [MCP setup](docs/MCP.md) for hosting environment variables, client configuration, tools and permissions. The MCP connection page shows the account ID and a downloadable setup guide. No database migration is needed.
 
-## Social publishing
+## Relay publishing
 
-In Websites, select a website and open **Social publishing**. Configure its destinations and public article path to prepare social captions and queue posting when the article goes live. See [social publishing setup](docs/SOCIAL_PUBLISHING.md) for Facebook Page credentials and worker setup.
+Open **Relay publishing**, select a website, and choose its Relay accounts and public article path. See [Relay setup](docs/SOCIAL_PUBLISHING.md) for workspace credentials and worker setup.

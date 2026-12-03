@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { testDatabase } from './mysql-helper.js';
 import { createApp } from '../src/server.js';
 import { createImageProvider } from '../src/image-provider.js';
+import { createRelay } from '../src/relay.js';
 import { website, validArticle } from './helpers.js';
 
 test('REST API: auth, tenant isolation, revision workflow, publication, key rotation, and safe errors', async t => {
@@ -15,7 +16,7 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
   assert.equal(cover.status, 200);
   assert.equal(cover.headers.get('content-type'), 'image/jpeg');
   assert.equal(await cover.text(), '');
-  for (const path of ['/automation', '/overview', '/websites', '/topics', '/articles', '/calendar', '/activity', '/delivery-api', '/mcp-connection', '/articles/example-id']) {
+  for (const path of ['/automation', '/overview', '/websites', '/topics', '/articles', '/calendar', '/activity', '/delivery-api', '/mcp-connection', '/relay-publishing', '/articles/example-id']) {
     const routed = await fetch(origin + path);
     assert.equal(routed.status, 200);
     assert.match(routed.headers.get('content-type'), /text\/html/);
@@ -39,25 +40,48 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
   assert.ok(!JSON.stringify(first.body).includes('password'));
   const second = await call('/api/auth/register', { method: 'POST', input: { email: 'b@example.com', password: 'another-test-password', name: 'Workspace B' } });
   const site = (await call('/api/sites', { cookie: first.cookie, method: 'POST', input: website() })).body.site;
-  const socialPath = `/api/sites/${site.id}/social`;
-  assert.equal((await call(socialPath)).status, 401);
-  assert.equal((await call(socialPath, { cookie: second.cookie })).status, 404);
-  const facebookSettings = { appId: '123456', appSecret: 'f'.repeat(32) };
-  const facebookPath = socialPath + '/facebook/settings';
-  assert.equal((await call(facebookPath, { method: 'PUT', cookie: second.cookie, input: facebookSettings })).status, 404);
-  assert.equal((await call(facebookPath, { method: 'PUT', cookie: first.cookie, input: facebookSettings })).status, 200);
-  const socialView = await call(socialPath, { cookie: first.cookie });
-  assert.equal(socialView.body.facebookAppId, facebookSettings.appId);
-  assert.equal(socialView.body.facebookLoginReady, false);
-  assert.ok(!JSON.stringify(socialView.body).includes(facebookSettings.appSecret));
-  const overview = await call('/api/dashboard', { cookie: first.cookie });
-  assert.ok(!JSON.stringify(overview.body).includes(facebookSettings.appSecret));
-  const socialSettings = { platforms: ['facebook'], path: '/blog/{slug}', enabled: false };
-  assert.equal((await call(socialPath, { method: 'PUT', cookie: second.cookie, input: socialSettings })).status, 404);
-  const savedSocial = await call(socialPath, { method: 'PUT', cookie: first.cookie, input: socialSettings });
-  assert.equal(savedSocial.status, 200);
-  assert.deepEqual(savedSocial.body.settings.platforms, ['facebook']);
-  assert.equal(savedSocial.body.settings.enabled, false);
+  const relayPath = `/api/sites/${site.id}/relay`;
+  assert.equal((await call(relayPath)).status, 401);
+  assert.equal((await call(relayPath, { cookie: second.cookie })).status, 404);
+  assert.equal((await call(relayPath + '/accounts', { cookie: second.cookie })).status, 404);
+  const relaySettings = { relayTargets: {}, path: '/blog/{slug}', enabled: false };
+  assert.equal((await call(relayPath, { method: 'PUT', cookie: second.cookie, input: relaySettings })).status, 404);
+  assert.equal((await call(relayPath, { method: 'PUT', cookie: first.cookie, input: { ...relaySettings, enabled: true } })).status, 400);
+  const savedRelay = await call(relayPath, { method: 'PUT', cookie: first.cookie, input: relaySettings });
+  assert.equal(savedRelay.status, 200);
+  assert.deepEqual(savedRelay.body.settings, { relayTargets: {}, path: '/blog/{slug}', enabled: false });
+  const relayKey = 'smm_fixture_primary';
+  const account = { id: '44444444-4444-4444-4444-444444444444', provider: 'facebook', label: 'Relay Page' };
+  const relayEnv = { RELAY_ENCRYPTION_KEY: Buffer.alloc(32, 11).toString('base64url') };
+  const request = async (url, options) => {
+    const req = new Request(url, options);
+    if (req.headers.get('authorization') !== 'Bearer ' + relayKey) return new Response(null, { status: 401 });
+    if (req.method === 'GET') return new Response(null, { status: 405 });
+    const { id, method, params } = await req.json();
+    if (id === undefined) return new Response(null, { status: 202 });
+    const result = method === 'initialize'
+      ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'Relay fixture', version: '1' } }
+      : { content: [{ type: 'text', text: JSON.stringify([account]) }] };
+    return Response.json({ jsonrpc: '2.0', id, result });
+  };
+  app.domain.social.relay = createRelay(relayEnv, request, app.store);
+  const relayConnection = '/api/relay/connection';
+  assert.equal((await call(relayConnection, { method: 'PUT', input: { apiKey: relayKey } })).status, 401);
+  assert.equal((await call(relayConnection, { method: 'PUT', cookie: first.cookie, input: { apiKey: relayKey }, headers: { origin: 'https://attacker.example' } })).status, 403);
+  const firstWorkspace = (await call('/api/auth/me', { cookie: first.cookie })).body.user.workspace;
+  const secondWorkspace = (await call('/api/auth/me', { cookie: second.cookie })).body.user.workspace;
+  const connected = await call(relayConnection, { method: 'PUT', cookie: first.cookie, input: { apiKey: relayKey, workspace: secondWorkspace } });
+  assert.deepEqual(connected.body, { accounts: [account] });
+  const [credential] = await app.store.query('SELECT workspace_id, encrypted_key FROM relay_credentials');
+  assert.equal(credential.workspace_id, firstWorkspace);
+  assert.ok(!credential.encrypted_key.includes(relayKey));
+  const replacement = await call(relayConnection, { method: 'PUT', cookie: first.cookie, input: { apiKey: 'smm_fixture_rejected' } });
+  assert.equal(replacement.status, 400);
+  assert.doesNotMatch(JSON.stringify(replacement.body), /smm_fixture_rejected/);
+  app.domain.social.relay = createRelay(relayEnv, request, app.store);
+  assert.equal(await app.domain.social.relay.configured(secondWorkspace), false);
+  assert.deepEqual((await call(relayPath + '/accounts', { cookie: first.cookie })).body.accounts, [account]);
+  assert.equal((await call(relayPath, { cookie: first.cookie })).body.relayConfigured, true);
   assert.equal((await call(`/api/sites/${site.id}/key`, { cookie: second.cookie, method: 'POST', input: {} })).status, 404);
   assert.equal((await call(`/api/sites/${site.id}/knowledge`, { cookie: second.cookie })).status, 404);
   assert.equal((await call(`/api/sites/${site.id}/knowledge/sync`, { cookie: second.cookie, method: 'POST', input: {} })).status, 404);

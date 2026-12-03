@@ -24,12 +24,18 @@ async function harness({ records = fixtures(), url = '/websites?site=s1&month=20
   function setUrl(value) { const parsed = new URL(value, 'http://localhost:3210'); Object.assign(location, { pathname: parsed.pathname, search: parsed.search, origin: parsed.origin }); }
   setUrl(url);
   const context = {
-    document: { querySelector: s => s === '#app' ? app : modal, addEventListener: (name, handler) => { events[name] = handler; } },
+    document: { getElementById: () => null, querySelector: s => s === '#app' ? app : modal, addEventListener: (name, handler) => { events[name] = handler; } },
     location, history: { pushState: (_, unused, value) => setUrl(value), replaceState: (_, unused, value) => setUrl(value) },
     localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
     URLSearchParams, Intl, Date, console, setInterval: () => 1, clearInterval() {},
     fetch: async path => ({ ok: true, json: async () => {
       if (path === '/api/dashboard') return records;
+      if (path === '/api/sites/s1/relay') return {
+        relayConfigured: true, settings: { enabled: true, path: '/insights/{slug}', relayTargets: {
+          facebook: { id: 'page-1', label: 'SnapKodex Facebook' },
+        } },
+        posts: [{ id: 'p1', title: 'Ready article', platform: 'facebook', relayAccountId: 'page-1', status: 'published' }],
+      };
       if (path.startsWith('/api/jobs/')) return { job: records.jobs.find(j => path.endsWith(j.id)) };
       const article = records.articles.find(a => path.endsWith(a.id));
       return { article: { ...article, content: { title: article.title }, html: '<article>Full article body</article>' } };
@@ -90,6 +96,20 @@ test('website summary, status labels, escaped titles and counts render in shared
   assert.match(app.innerHTML, /All connected websites/);
   assert.match(app.innerHTML, /Manage a website/);
   assert.match(app.innerHTML, /calendar-entry-site/);
+});
+
+test('Relay opens its own route with account settings and history', async () => {
+  const { app, location } = await harness({ url: '/relay-publishing?site=s1' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(location.pathname, '/relay-publishing');
+  assert.match(app.innerHTML, /Check Relay connection/);
+  assert.match(app.innerHTML, /Replace Relay API key/);
+  assert.match(app.innerHTML, /name="apiKey" type="password" value=""/);
+  assert.doesNotMatch(app.innerHTML, /RELAY_WORKSPACE_ID/);
+  assert.match(app.innerHTML, /SnapKodex Facebook/);
+  assert.match(app.innerHTML, /Publishing history/);
+  assert.match(app.innerHTML, /Ready article/);
+  assert.doesNotMatch(app.innerHTML, /Configure Meta app|Direct connection/);
 });
 
 test('calendar social check marks require confirmed publication per article and platform', async () => {

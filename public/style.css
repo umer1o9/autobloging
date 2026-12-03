@@ -18,35 +18,16 @@ fieldset{border:0;padding:0;margin:0;min-width:0}details{margin:18px 0;border:1p
 
 .knowledge-warning{padding:12px;border-radius:8px;background:#fff8e8;color:#76551b;font-size:13px}.knowledge-panel .badge.partial{background:#fff3d8;color:#76551b}
 
-.meta-setup {
-  position: relative;
-  margin: 18px 0;
-  padding: 14px;
-  background: #f0f7f3;
-  border: 1px solid #d4e5dc;
-  border-radius: 8px;
+.relay-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  gap: 20px;
 }
-.meta-setup details { margin: 0; padding: 0; border: 0; }
-.meta-setup summary { padding-right: 44px; min-height: 28px; }
-.meta-setup .meta-setup-info {
-  position: absolute;
-  top: 10px;
-  right: 12px;
-  width: 32px;
-  min-height: 32px;
-  padding: 0;
-  border-radius: 50%;
-  color: #145d49;
-  background: #fff;
-  font-weight: 700;
+.relay-layout .panel-body code { overflow-wrap: anywhere; }
+.relay-layout .panel-body .subtext + button { margin-top: 12px; }
+@media (max-width: 950px) {
+  .relay-layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
 }
-.meta-setup .meta-setup-info:hover { background: #dceee4; }
-.meta-setup-info:focus-visible { outline: 2px solid #145d49; outline-offset: 2px; }
-.meta-setup-help { margin-top: 10px; padding: 12px 14px; background: #fff; border: 1px solid #d4e5dc; border-radius: 8px; }
-.meta-setup-help h3 { margin: 0 0 8px; }
-.meta-setup-help ol { margin: 0; padding-inline-start: 22px; }
-.meta-setup-help li + li { margin-top: 8px; }
-.meta-setup-help code { overflow-wrap: anywhere; }
 
 .calendar-entry-status-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
 .calendar-social-badges{display:inline-flex;gap:7px;padding:3px 3px 0 0}
@@ -55,10 +36,3 @@ fieldset{border:0;padding:0;margin:0;min-width:0}details{margin:18px 0;border:1p
 .calendar-facebook{font-size:16px}
 .calendar-facebook.is-connected{background:#0866ff}
 .calendar-social-check{position:absolute;right:-5px;bottom:-4px;display:grid;place-items:center;width:12px;height:12px;border:1px solid #fff;border-radius:50%;background:#1e6849;color:#fff;font:bold 8px/1 system-ui,sans-serif}
-
-.linkedin-preview{margin:16px 0}
-.linkedin-preview h3{font-size:14px;margin:0 0 8px}
-.linkedin-preview-card{display:block;max-width:540px;overflow:hidden;border:1px solid var(--line);border-radius:8px;color:inherit;text-decoration:none}
-.linkedin-preview-card:hover strong{text-decoration:underline}
-.linkedin-preview-card img{display:block;width:100%;aspect-ratio:1.91;object-fit:cover}
-.linkedin-preview-card span{display:grid;gap:4px;padding:12px;overflow-wrap:anywhere}

@@ -1,5 +1,5 @@
 const app = document.querySelector('#app'), modal = document.querySelector('#modal');
-const pagePaths = { automation: '/automation', overview: '/overview', websites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', activity: '/activity', api: '/delivery-api', mcp: '/mcp-connection' };
+const pagePaths = { automation: '/automation', overview: '/overview', websites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', activity: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing' };
 function routeFromPath(path = typeof location === 'undefined' ? '/' : location.pathname) {
   const article = path.match(/^\/articles\/([^/]+)$/);
   if (article) return { page: 'article', articleId: decodeURIComponent(article[1]) };
@@ -8,7 +8,7 @@ function routeFromPath(path = typeof location === 'undefined' ? '/' : location.p
 }
 const initialRoute = routeFromPath();
 let data, page = initialRoute.page, selectedSite = '', register = true, toastTimer, refreshTimer, editingArticle, viewingArticle, articleReturnPage = 'review';
-let deliveryResources, deliveryLoadError = '';
+let deliveryResources, deliveryLoadError = '', relayView;
 async function loadDeliveryDocs() {
   if (deliveryResources) return;
   try { deliveryResources = await api('/api/delivery-documentation'); deliveryLoadError = ''; }
@@ -104,19 +104,13 @@ function navigatePage(nextPage, articleId, replace = false) {
   render();
 }
 async function restoreRoute(replace = false) {
-  const linkedinResult = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('linkedin');
-  const facebookResult = typeof location === 'undefined' ? null : new URLSearchParams(location.search).get('facebook');
   const route = routeFromPath(); page = route.page; viewingArticle = null;
   readViewState();
   if (page === 'api') await loadDeliveryDocs();
   if (route.articleId) ({ article: viewingArticle } = await api(`/api/articles/${route.articleId}`));
   syncViewUrl(true);
   render();
-  if (page === 'websites' && linkedinResult && selectedSite) {
-    await socialDialog(selectedSite);
-    toast(linkedinResult === 'connected' ? 'LinkedIn connected. Select LinkedIn and enable automatic posting.' : 'LinkedIn sign-in failed. Check the app products and callback URL, then try again.');
-  }
-  if (page === 'websites' && facebookResult) await handleFacebookReturn(facebookResult);
+
 }
 function openDialog(title, body, wide = false) { modal.className = wide ? 'dialog-wide' : ''; modal.innerHTML = `<div class="dialog-head"><h2>${e(title)}</h2>${btn('close', '✕')}</div><div class="dialog-body">${body}<div id="dialog-error" class="error hidden" role="alert"></div></div>`; if (!modal.open) modal.showModal(); }
 function errorInDialog(error) { const node = document.querySelector('#dialog-error'); if (node) { node.textContent = error.message; node.classList.remove('hidden'); } else toast(error.message); }
@@ -127,7 +121,7 @@ function authScreen() {
   app.innerHTML = `<div class="auth"><section class="auth-story"><div class="brand"><div class="logo">a</div><div>autoblog <span>studio</span></div></div><h1>Good content.<br>Every website.<br>One workspace.</h1><p>Move from a promising idea to a reviewed article, then deliver it to any website through one simple API.</p><div class="auth-flow"><div>01 &nbsp; Plan content for each website</div><div>02 &nbsp; Research, write, and review</div><div>03 &nbsp; Publish on your schedule</div></div><footer>Set your themes. Choose your review policy. Automate publishing.</footer></section><section class="auth-form"><div class="auth-form-inner"><div class="eyebrow">Your content operations, together</div><h2>${register ? 'Create your workspace' : 'Welcome back'}</h2><p class="subtext">${register ? 'Start with your first website. Add more whenever you’re ready.' : 'Sign in to continue your publishing workflow.'}</p><form id="auth-form">${register ? field('Workspace name', 'name', '', 'text', 'required placeholder="e.g. Acme content team" maxlength="100"') : ''}${field('Email address', 'email', '', 'email', 'required autocomplete="email" placeholder="you@company.com"')}${field('Password', 'password', '', 'password', `required minlength="12" maxlength="256" autocomplete="${register ? 'new-password' : 'current-password'}"`)}<span class="help">At least 12 characters.</span><div id="auth-error" class="error hidden" role="alert"></div><button class="primary" type="submit">${register ? 'Create workspace →' : 'Sign in →'}</button></form><div class="auth-toggle">${register ? 'Already have a workspace?' : 'New to AutoBlog?'} ${btn('toggle-auth', register ? 'Sign in' : 'Create workspace', '', 'ghost')}</div><p class="footer-note">Local development preview · Your data stays in this installation.</p></div></section></div>`;
 }
 async function refresh() { data = await api('/api/dashboard'); if (page === 'api') await loadDeliveryDocs(); if (filterWorkspace !== filterKey()) readViewState(); if (selectedSite && !data.sites.some(s => s.id === selectedSite)) { selectedSite = ''; syncViewUrl(); } render(); }
-function startPolling() { clearInterval(refreshTimer); refreshTimer = setInterval(async () => { if (modal.open) return; try { await refresh(); } catch { /* Keep current view during temporary connection failures. */ } }, 10000); }
+function startPolling() { clearInterval(refreshTimer); refreshTimer = setInterval(async () => { if (modal.open || page === 'relay') return; try { await refresh(); } catch { /* Keep current view during temporary connection failures. */ } }, 10000); }
 function heading(title, description, actions = '') { return `<div class="page-heading"><div><div class="eyebrow">Content operations</div><h1>${title}</h1><p class="subtext">${description}</p></div><div class="actions">${actions}</div></div>`; }
 function empty(icon, title, description, action = '') { return `<div class="empty"><div class="empty-icon">${icon}</div><h3>${title}</h3><p>${description}</p>${action}</div>`; }
 function articleTable(articles) {
@@ -194,7 +188,7 @@ function automationDialog(id) {
   openDialog('Automate ' + site.name, `<form id="automation-form" data-id="${e(id)}">${area('Optional topic guidance', 'themes', (config.themes || []).join('\n'), 'Leave blank for complete website-driven topic discovery. Add one hint per line only when you want to steer the subjects.')}<label for="automation-mode">Publishing mode</label><select name="mode" id="automation-mode"><option value="automatic" ${config.mode !== 'review' ? 'selected' : ''}>Fully automatic — no human input</option><option value="review" ${config.mode === 'review' ? 'selected' : ''}>Require one approval before publishing</option></select><p class="help">Fully automatic mode inspects the website, discovers and researches a topic, validates the generated article, and publishes without human factual review. A failed research or validation step stops that article instead of publishing it.</p><p>${site.monthlyVolume} articles per month, spaced about ${Math.round(30 * 24 / site.monthlyVolume * 10) / 10} hours apart. First job starts immediately. Monthly reservation limit: ${usd(site.monthlyBudgetCents)}.</p><div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Save & start hands-off flow</button></div></form>`);
 }
 function websiteActions(site) {
-  return `<div class="actions">${site.automation?.enabled ? btn('automation-run', 'Generate article now', site.id, 'primary') : btn('automation-settings', 'Set up automation', site.id, 'primary')}${btn('site', 'Website settings', site.id)}${btn('social', 'Social publishing', site.id)}${btn('key', site.hasApiKey ? 'Rotate API key' : 'Create API key', site.id)}</div>`;
+  return `<div class="actions">${site.automation?.enabled ? btn('automation-run', 'Generate article now', site.id, 'primary') : btn('automation-settings', 'Set up automation', site.id, 'primary')}${btn('site', 'Website settings', site.id)}${btn('open-relay', 'Relay publishing', site.id)}${btn('key', site.hasApiKey ? 'Rotate API key' : 'Create API key', site.id)}</div>`;
 }
 function knowledgePanel(site) {
   const k = site.knowledge || { status: 'not_synced', indexedPages: 0 };
@@ -206,102 +200,107 @@ async function knowledgeDialog(id) {
 }
 const socialLabels = { facebook: 'Facebook Page', instagram: 'Instagram professional account', linkedin: 'LinkedIn', reddit: 'Reddit subreddit', tiktok: 'TikTok (manual posting)', youtube: 'YouTube channel' };
 function relayOptions(selected, accounts) {
-  return '<option value="">Direct connection</option>' + accounts.map(account =>
+  return '<option value="">No account selected</option>' + accounts.map(account =>
     `<option value="${e(account.id)}" ${selected === account.id ? 'selected' : ''}>${e(account.label)}</option>`).join('');
 }
-async function socialDialog(siteId, linked) {
-  const { settings, relayConfigured, providerConfigured, posts, facebookLoginReady, facebookLinked, facebookAppId, facebookCallback, linkedinClientId, linkedinLoginReady, linkedinCallback, linkedinLinked, linkedinMember, linkedinActive, linkedinPageAccess, linkedinPagesReady, linkedinPages = [] } = await api(`/api/sites/${siteId}/social`);
-  const relayTargets = settings.relayTargets || {};
-  const relayPicker = `<fieldset><legend>Relay publishing</legend>
-    ${relayConfigured ? `<button type="button" data-action="relay-accounts" data-id="${e(siteId)}">Check Relay connection</button>` : `<p class="help">Set Relay credentials on the server for workspace <code>${e(data.user.workspace)}</code>.</p>`}
-    <div id="relay-connection-status" class="help" aria-live="polite"></div>
-    ${['facebook', 'linkedin'].map(platform => {
-      const target = relayTargets[platform];
-      return `<label for="relay-${platform}">${socialLabels[platform]} publishing provider</label>
-        <select id="relay-${platform}" name="relay-${platform}">${relayOptions(target?.id, target ? [target] : [])}</select>`;
-    }).join('')}
-    <p class="help">Choose one Relay account per platform. Relay sends the caption and article URL.</p>
-  </fieldset>`;
-  const destinations = Object.entries(socialLabels).map(([platform, label]) => `<label><input type="checkbox" name="platform" value="${platform}" ${settings.platforms.includes(platform) ? 'checked' : ''}> ${label}${linked ? (linked.includes(platform) ? ' · Linked' : ' · Not linked') : ''}</label>`).join('');
-  const linkedinTargets = `<fieldset><legend>LinkedIn destinations</legend>
-    <label><input type="checkbox" name="linkedinDestination" value="profile" ${(settings.linkedinDestinations || ['profile']).includes('profile') ? 'checked' : ''}> Personal profile · ${e(linkedinMember || 'Connect LinkedIn first')}</label>
-    ${linkedinPages.map(page => `<label><input type="checkbox" name="linkedinDestination" value="${e(page.id)}" ${(settings.linkedinDestinations || []).includes(page.id) ? 'checked' : ''}> Company Page · ${e(page.name)}</label>`).join('')}
-    ${linkedinPagesReady ? `<p class="help">Select any combination of your profile and Pages. Use Refresh LinkedIn Pages to update the list.</p>` : '<p class="help">Page selection requires Community Management API approval. Enable approved Page permissions in Configure LinkedIn app, then reconnect LinkedIn.</p>'}
-    ${linkedinPagesReady && !linkedinPages.length ? '<p class="help">Refresh LinkedIn Pages to find Pages you can publish to.</p>' : ''}
-  </fieldset>`;
-  const rows = posts.map(post => `<tr><td><strong>${e(post.title)}</strong><p class="help">${e(socialLabels[post.platform])}${post.relayAccountId ? ' via Relay' : ''}${post.destinationName ? ` · ${e(post.destinationName)}` : ''}</p></td><td>${e(post.status.replaceAll('_', ' '))}${post.error ? `<p class="help">${e(post.error)}</p>` : ''}</td><td><div class="actions">${btn('social-post', 'View post', post.id)}${post.postUrl ? `<a href="${e(post.postUrl)}" target="_blank" rel="noopener noreferrer">${post.status === 'published' ? 'Open published post' : 'Open provider post'}</a>` : ''}</div></td></tr>`).join('');
-  const httpsCallback = facebookCallback?.startsWith('https://');
-  const facebookSetup = `<section class="meta-setup">
-    <button type="button" class="meta-setup-info" data-action="facebook-setup-help" aria-label="How to find your Meta app details" aria-controls="facebook-setup-help" aria-expanded="false" title="How to find your Meta app details">i</button>
-    <details ${!facebookLoginReady ? 'open' : ''}>
-      <summary>Configure Meta app</summary>
-    <div id="facebook-setup-help" class="meta-setup-help" hidden>
-      <h3>Find your Meta app details</h3>
-      <ol>
-        <li>Open <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener noreferrer">Meta for Developers</a>. Select your app or choose <strong>Create App</strong>.</li>
-        <li>Go to <strong>App settings → Basic</strong>. Copy the <strong>App ID</strong>, then click <strong>Show</strong> next to <strong>App Secret</strong> and copy it.</li>
-        <li>In your app’s Facebook Login settings, add the exact callback under <strong>Valid OAuth Redirect URIs</strong>. ${httpsCallback ? `Use <code>${e(facebookCallback)}</code>.` : 'Open Social publishing on your hosted HTTPS AutoBlog Studio to get the callback URL.'}</li>
-        <li>Paste both values below and click <strong>Save Meta app</strong>. On your HTTPS site, click <strong>Log in with Facebook</strong> and choose a Page you manage.</li>
-      </ol>
-    </div>
-      <form id="facebook-settings-form" data-id="${e(siteId)}">
-        ${field('Meta App ID', 'appId', facebookAppId, 'text', 'inputmode="numeric" pattern="[0-9]{1,32}" required')}
-        ${field('Meta App Secret', 'appSecret', '', 'password', 'required autocomplete="new-password"')}
-        <div class="dialog-foot"><button type="submit" class="primary">Save Meta app</button></div>
-      </form>
-    </details>
-  </section>`;
-  const linkedinSetup = `<section class="meta-setup">
-    <p><strong>LinkedIn</strong> · ${linkedinActive ? e(linkedinMember || 'Connected profile') : linkedinLinked ? 'Reconnect to renew access' : 'No profile connected'}</p>
-    <div class="actions">
-      ${linkedinLoginReady ? btn('linkedin-start', linkedinLinked ? 'Reconnect LinkedIn' : 'Connect LinkedIn', siteId, 'primary') : ''}
-      ${linkedinActive ? btn('linkedin-pages', 'Refresh LinkedIn Pages', siteId) : ''}
-      ${linkedinLinked ? btn('linkedin-disconnect', 'Disconnect LinkedIn', siteId) : ''}
-    </div>
-    <details>
-      <summary>Configure LinkedIn app</summary>
-      <ol>
-        <li>Create an app in the <a href="https://www.linkedin.com/developers/apps" target="_blank" rel="noopener noreferrer">LinkedIn Developer Portal</a>. Add <strong>Share on LinkedIn</strong> and <strong>Sign In with LinkedIn using OpenID Connect</strong> under Products.</li>
-        <li>In the Auth tab, copy the Client ID and Client Secret. Register the hosted HTTPS callback ${linkedinCallback?.startsWith('https://') ? `<code>${e(linkedinCallback)}</code>` : 'shown here on your hosted app'}.</li>
-        <li>Save the settings, then connect your profile from the HTTPS app.</li>
-      </ol>
-      <form id="linkedin-settings-form" data-id="${e(siteId)}">
-        ${field('LinkedIn Client ID', 'clientId', linkedinClientId, 'text', 'required')}
-        ${field('LinkedIn Client Secret', 'clientSecret', '', 'password', 'required autocomplete="new-password"')}
-        <label><input type="checkbox" name="pageAccess" ${linkedinPageAccess ? 'checked' : ''}> Enable approved LinkedIn Page permissions</label>
-        <p class="help">Your app must have Community Management API access with rw_organization_admin and w_organization_social. Save and reconnect after approval.</p>
-        <div class="dialog-foot"><button type="submit" class="primary">Save LinkedIn app</button></div>
-      </form>
-    </details>
-  </section>`;
-  openDialog('Social publishing · ' + siteName(siteId), `${linkedinSetup}<p>${providerConfigured ? 'A Facebook Page connection is configured.' : 'Connect a Facebook Page to publish automatically.'}</p><div class="actions">${facebookLoginReady ? btn('facebook-start', facebookLinked ? 'Change Facebook Page' : 'Log in with Facebook', siteId, 'primary') : '<p class="help">Save your Meta app below. Facebook sign-in becomes available on the HTTPS version of AutoBlog Studio.</p>'}${facebookLinked ? btn('facebook-disconnect', 'Disconnect Facebook', siteId) : ''}</div>${facebookSetup}<p class="help">Website ID <code>${e(siteId)}</code>. Select destinations to prepare drafts. Connected Facebook Pages and LinkedIn profiles can publish automatically once the public article is live. Other destinations provide drafts for manual posting.</p><form id="social-form" data-id="${e(siteId)}">${field('Public article path', 'path', settings.path, 'text', 'placeholder="/blog/{slug}.html"')}<fieldset><legend>Destinations</legend>${destinations}</fieldset>${relayPicker}${linkedinTargets}${field('Subreddit (when Reddit is selected)', 'subreddit', settings.subreddit)}${field('Reddit flair ID (optional)', 'flairId', settings.flairId)}<label><input type="checkbox" name="enabled" ${settings.enabled ? 'checked' : ''}> Publish automatically to connected destinations when the article is live</label><div class="dialog-foot">${providerConfigured ? btn('social-accounts', 'Check linked accounts', siteId) : ''}<button class="primary" type="submit">Save social settings</button></div></form><h3>Recent social posts</h3>${rows ? `<div class="table-wrap"><table><thead><tr><th>Article and destination</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="help">Posts appear here when a new article is generated, saved or published.</p>'}`, true);
-  modal.dataset.socialSite = siteId;
-  modal.socialPosts = posts;
+const relayViewKey = siteId => data.user.workspace + ':' + siteId;
+async function loadRelayPublishing(siteId, keepForm = false) {
+  const key = relayViewKey(siteId);
+  const state = relayView?.key === key ? relayView : { key };
+  relayView = state;
+  try {
+    state.result = await api(`/api/sites/${siteId}/relay`);
+    state.error = '';
+  } catch (error) {
+    state.error = error.message;
+  }
+  if (page !== 'relay' || relayView !== state || selectedSite !== siteId) return;
+  const history = document.getElementById('relay-history');
+  if (keepForm && history && !state.error) history.innerHTML = relayHistory(state.result.posts);
+  else render();
 }
-function socialPostDialog(siteId, post) {
-  const editable = !post.relayAttempted && ['draft', 'needs_attention', 'manual'].includes(post.status);
-  const linkedin = post.platform === 'linkedin';
-  const mediaLabel = { youtube: 'Public HTTPS video URL', linkedin: 'Link preview thumbnail URL' }[post.platform] || 'Public HTTPS media URL';
-  const media = !post.relayAccountId && (!linkedin || post.destination) ? field(mediaLabel, 'mediaUrl', post.mediaUrl, 'url') : '';
-  const articleLink = `<p><a href="${e(post.articleUrl)}" target="_blank" rel="noopener noreferrer">Open public article URL</a></p>`;
-  const preview = linkedin && editable && !post.relayAccountId ? `<section class="linkedin-preview" aria-label="LinkedIn link preview">
-    <h3>Link preview</h3>
-    <a class="linkedin-preview-card" href="${e(post.articleUrl)}" target="_blank" rel="noopener noreferrer">
-      ${post.mediaUrl ? `<img src="${e(post.mediaUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
-      <span><strong>${e(post.title)}</strong><small>${e(new URL(post.articleUrl).hostname)}</small>${post.previewDescription ? `<small>${e(post.previewDescription)}</small>` : ''}</span>
-    </a>
-    <p class="help">The cover is sent as the link card’s thumbnail. LinkedIn controls which preview details appear in the feed.</p>
-  </section>` : '';
-  const queue = ['facebook', 'linkedin'].includes(post.platform) && ['draft', 'needs_attention'].includes(post.status)
-    ? '<label><input type="checkbox" name="queue"> Queue this post if the article is published</label>' : '';
-  const actions = btn('social', 'Back to social publishing', siteId) + btn('social-copy', 'Copy post text', post.id);
-  const content = editable ? `<form id="social-post-form" data-site="${e(siteId)}" data-id="${e(post.id)}">
-    ${area('Post text', 'text', post.text)}${preview}${media}${queue}
-    <div class="dialog-foot">${actions}<button class="primary" type="submit">Save post</button></div>
-  </form>` : `<pre>${e(post.text)}</pre>${post.mediaUrl ? `<p><a href="${e(post.mediaUrl)}" target="_blank" rel="noopener noreferrer">Open post media</a></p>` : ''}<div class="dialog-foot">${actions}</div>`;
-  openDialog(socialLabels[post.platform] + (post.destinationName ? ' · ' + post.destinationName : '') + ' post',
-    `<p><strong>${e(post.title)}</strong></p><p>${e(post.status.replaceAll('_', ' '))}${post.error ? ` · ${e(post.error)}` : ''}</p>${preview ? '' : articleLink}${content}`, true);
+
+function relayHistory(posts) {
+  const rows = posts.map(post => `<tr><td class="row-title">${e(post.title)}<small>${e(socialLabels[post.platform] || post.platform)}${post.destinationName ? ' · ' + e(post.destinationName) : ''}${post.relayAccountId ? '' : ' · Previous integration'}</small></td>
+    <td><strong>${e(post.status.replaceAll('_', ' '))}</strong>${post.error ? `<p class="help">${e(post.error)}</p>` : ''}</td>
+    <td><div class="actions">${btn('relay-post', 'View post', post.id)}${post.postUrl ? `<a href="${e(post.postUrl)}" target="_blank" rel="noopener noreferrer">Open post</a>` : ''}</div></td></tr>`).join('');
+  return rows ? `<div class="table-wrap"><table><thead><tr><th>Article and destination</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
+    : '<div class="panel-body"><p class="subtext">Posts will appear here as articles are prepared for Relay.</p></div>';
 }
+
+function relayConnection(siteId, configured) {
+  const keyForm = `<form id="relay-key-form" data-id="${e(siteId)}">
+    ${field('Relay API key', 'apiKey', '', 'password', 'required maxlength="256" autocomplete="new-password" spellcheck="false"')}
+    <div class="dialog-foot"><button type="submit" class="primary">${configured ? 'Verify and replace key' : 'Verify and save key'}</button></div>
+  </form>`;
+  return `<p class="subtext">${configured ? 'A Relay key is configured for this workspace.' : 'Enter your Relay API key to load accounts for this workspace.'}</p>
+    ${configured ? `${btn('relay-accounts', 'Check Relay connection', siteId)}<details><summary>Replace Relay API key</summary>${keyForm}</details>` : keyForm}
+    <p id="relay-connection-status" class="help" aria-live="polite">${e(relayView.connectionStatus || '')}</p>`;
+}
+
+function showRelayAccounts(form, accounts) {
+  relayView.accounts = accounts;
+  for (const platform of ['facebook', 'linkedin']) {
+    const select = form.elements.namedItem('relay-' + platform);
+    const selected = select.value;
+    const options = accounts.filter(account => account.provider === platform);
+    if (selected && !options.some(account => account.id === selected)) {
+      options.push({ id: selected, label: select.selectedOptions[0].textContent + ' (unavailable)' });
+    }
+    select.innerHTML = relayOptions(selected, options);
+  }
+  relayView.connectionStatus = accounts.length ? `${accounts.length} supported Relay accounts available.` : 'Add a Facebook Page or LinkedIn profile in Relay.';
+  document.getElementById('relay-connection-status').textContent = relayView.connectionStatus;
+}
+
+function relayPublishing() {
+  const site = data.sites.find(item => item.id === selectedSite);
+  const intro = heading('Relay publishing', 'Send article captions and links to your accounts through Relay MCP.');
+  if (!site) {
+    return intro + `<section class="panel"><div class="panel-body"><label for="relay-website">Website</label>
+      <select id="relay-website"><option value="">Choose a website</option>${data.sites.map(item => `<option value="${e(item.id)}">${e(item.name)}</option>`).join('')}</select></div></section>`;
+  }
+  if (relayView?.key !== relayViewKey(site.id)) {
+    void loadRelayPublishing(site.id);
+    return intro + '<p class="loading">Loading Relay settings…</p>';
+  }
+  if (relayView.error) return intro + `<p class="error" role="alert">${e(relayView.error)}</p>` + btn('refresh-relay', 'Try again', site.id);
+  if (!relayView.result) return intro + '<p class="loading">Loading Relay settings…</p>';
+  const { settings, relayConfigured, posts } = relayView.result;
+  const accountFields = ['facebook', 'linkedin'].map(platform => {
+    const target = settings.relayTargets[platform];
+    const accounts = relayView.accounts?.filter(account => account.provider === platform) || [];
+    if (target && !accounts.some(account => account.id === target.id)) accounts.push(target);
+    return `<div><label for="relay-${platform}">${socialLabels[platform]}</label>
+      <select id="relay-${platform}" name="relay-${platform}">${relayOptions(target?.id, accounts)}</select></div>`;
+  }).join('');
+  return intro + `<div class="relay-layout">
+    <section class="panel"><div class="panel-head"><h2>Destinations · ${e(site.name)}</h2></div><div class="panel-body">
+      <form id="relay-form" data-id="${e(site.id)}">
+        <div class="form-grid">${accountFields}</div>
+        ${field('Public article path', 'path', settings.path || '/blog/{slug}', 'text', 'placeholder="/blog/{slug}"')}
+        <label><input type="checkbox" name="enabled" ${settings.enabled ? 'checked' : ''}> Publish automatically when the article is live</label>
+        <div class="dialog-foot"><button class="primary" type="submit">Save destinations</button></div>
+      </form>
+    </div></section>
+    <section class="panel"><div class="panel-head"><h2>MCP connection</h2></div><div class="panel-body" id="relay-connection">${relayConnection(site.id, relayConfigured)}</div></section></div>
+    <section class="panel"><div class="panel-head"><h2>Publishing history</h2>${btn('refresh-relay', 'Refresh history', site.id)}</div>
+      <div id="relay-history">${relayHistory(posts)}</div></section>`;
+}
+
+function relayPostDialog(post) {
+  const editable = post.relayAccountId && !post.relayAttempted && ['draft', 'needs_attention'].includes(post.status);
+  const actions = btn('close', 'Close') + btn('relay-copy', 'Copy caption', post.id);
+  const content = editable ? `<form id="relay-post-form" data-site="${e(post.siteId)}" data-id="${e(post.id)}">
+    ${area('Caption', 'text', post.text)}
+    <label><input type="checkbox" name="queue"> Queue for Relay if the article is published</label>
+    <div class="dialog-foot">${actions}<button class="primary" type="submit">Save caption</button></div>
+  </form>` : `<pre>${e(post.text)}</pre><div class="dialog-foot">${actions}</div>`;
+  openDialog(post.title, `<p class="subtext">${e(socialLabels[post.platform] || post.platform)} · ${e(post.status.replaceAll('_', ' '))}</p>
+    <p><a href="${e(post.articleUrl)}" target="_blank" rel="noopener noreferrer">Open public article</a></p>
+    ${post.error ? `<p class="help">${e(post.error)}</p>` : ''}${content}`, true);
+}
+
 function websites() {
   const site = data.sites.find(item => item.id === selectedSite);
   const summary = site ? `<div class="website-summary"><div><h2>${e(site.name)}</h2><p class="subtext">${e(site.url)}</p><p class="help">${site.monthlyVolume} articles / month · ${usd(site.monthlyBudgetCents)} monthly budget · ${site.reviewCapacity} review limit · ${e(site.timezone)} · ${site.publicationPaused ? 'Publication paused' : 'Publication enabled'}</p></div><div>${websiteActions(site)}<p class="help">${site.automation?.enabled ? 'Queues one article per click. Follow each request in Activity.' : 'Enable automation once to generate articles.'}</p></div></div>` : `<div class="website-summary"><div><h2>All connected websites</h2><p class="subtext">${data.sites.length} websites · ${data.articles.length} articles</p></div><div><label for="website-summary-select">Manage a website</label><select id="website-summary-select"><option value="">Choose a website…</option>${data.sites.map(item => `<option value="${e(item.id)}">${e(item.name)}</option>`).join('')}</select></div></div>`;
@@ -455,8 +454,8 @@ function downloadArticle(article, site) {
   document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
 }
 function render() {
-  const pages = [['automation', '▷', 'Automation'], ['overview', '◫', 'Overview'], ['websites', '⌘', 'Websites'], ['topics', '≡', 'Topic queue'], ['review', '▤', 'Article library'], ['calendar', '▦', 'Calendar'], ['activity', '↻', 'Activity'], ['api', '⤴', 'Delivery API'], ['mcp', '⌘', 'MCP connection']];
-  const views = { automation: automationPage, overview, websites, topics: topicsPage, review: () => heading('Article library', 'Review the evidence, refine the draft, and approve the exact version you read.') + `<section class="panel">${articleTable(filtered(data.articles))}</section>`, calendar, activity: jobsPage, api: integration, mcp: mcpIntegration, article: fullArticleView };
+  const pages = [['automation', '▷', 'Automation'], ['overview', '◫', 'Overview'], ['websites', '⌘', 'Websites'], ['topics', '≡', 'Topic queue'], ['review', '▤', 'Article library'], ['calendar', '▦', 'Calendar'], ['relay', '↗', 'Relay publishing'], ['activity', '↻', 'Activity'], ['api', '⤴', 'Delivery API'], ['mcp', '⌘', 'MCP connection']];
+  const views = { automation: automationPage, overview, websites, topics: topicsPage, review: () => heading('Article library', 'Review the evidence, refine the draft, and approve the exact version you read.') + `<section class="panel">${articleTable(filtered(data.articles))}</section>`, calendar, relay: relayPublishing, activity: jobsPage, api: integration, mcp: mcpIntegration, article: fullArticleView };
   const pageLabel = page === 'article' ? 'Full article' : pages.find(item => item[0] === page)?.[2];
   app.innerHTML = `<div class="shell"><aside class="sidebar"><div class="brand"><div class="logo">a</div><div>autoblog <span>studio</span></div></div><div class="workspace-label">WORKSPACE</div><div class="workspace-card">${e(data.user.name)}<small>Multi-website publishing</small></div><nav>${pages.map(([id, icon, label]) => `<button data-action="nav-${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}${id === 'review' && data.articles.filter(a => a.status === 'draft').length ? `<span class="nav-count">${data.articles.filter(a => a.status === 'draft').length}</span>` : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-badge"><span class="dot"></span> Local development · v0.2</div>${btn('logout', 'Sign out', '', 'ghost')}</div></aside><main class="main"><header class="topbar"><div>Workspace &nbsp; / &nbsp; ${e(pageLabel || '')}</div><div class="topbar-right"><select id="site-filter" aria-label="Filter by website"><option value="">All websites</option>${data.sites.map(s => `<option value="${s.id}" ${selectedSite === s.id ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select><div class="avatar" title="${e(data.user.email)}">${e(data.user.name.slice(0, 2).toUpperCase())}</div></div></header><div class="content ${page === 'article' ? 'reader-layout' : ''}">${views[page]() }<p class="footer-note">AutoBlog Studio · Published articles are available through your delivery API.</p></div></main></div>`;
 }
@@ -502,7 +501,7 @@ function readArticleFields() {
 }
 document.addEventListener('input', event => { if (event.target.closest('#article-fields')) editingArticle.dirty = true; });
 document.addEventListener('change', event => {
-  if (['site-filter', 'website-summary-select', 'api-documentation-site'].includes(event.target.id)) selectWebsite(event.target.value);
+  if (['site-filter', 'website-summary-select', 'api-documentation-site', 'relay-website'].includes(event.target.id)) selectWebsite(event.target.value);
   if (event.target.id === 'calendar-date' && validDate(event.target.value)) {
     calendarDate = event.target.value; calendarMonth = calendarDate.slice(0, 7); syncViewUrl(false); render();
   }
@@ -554,7 +553,7 @@ document.addEventListener('click', async event => {
     if (action === 'add-faq') { const node = document.querySelector('#faq-fields'); node.insertAdjacentHTML('beforeend', faqFields({ question: '', answer: '' }, node.children.length)); return; }
     if (action === 'add-source') { const node = document.querySelector('#source-fields'); node.insertAdjacentHTML('beforeend', sourceFields({ title: '', url: '', evidence: '' }, node.children.length)); return; }
     if (action === 'toggle-auth') { register = !register; return authScreen(); }
-    if (action === 'logout') { await api('/api/auth/logout', 'POST', {}); data = null; return authScreen(); }
+    if (action === 'logout') { await api('/api/auth/logout', 'POST', {}); data = null; relayView = undefined; return authScreen(); }
     if (action === 'automation-settings') return automationDialog(id);
     if (action === 'automation-run') { await api(`/api/sites/${id}/automation/run`, 'POST', {}); await refresh(); return toast('Article queued. Check Activity to follow its progress.'); }
     if (action === 'automation-pause') { const config = data.sites.find(s => s.id === id).automation; await api(`/api/sites/${id}/automation`, 'POST', { ...config, enabled: false }); await refresh(); return toast('Automation paused. A paid call already running may finish.'); }
@@ -594,67 +593,25 @@ document.addEventListener('click', async event => {
       if (action === 'knowledge-download') return downloadApiFile(`${id}-website-knowledge.md`, markdown, 'text/markdown;charset=utf-8');
       return openDialog('Saved website page', `<pre class="knowledge-markdown">${e(markdown)}</pre><div class="dialog-foot"><button data-action="knowledge-download" data-id="${e(id)}" data-url="${e(url)}">Download page Markdown</button>${btn('knowledge', 'Back to saved pages', id)}${btn('close', 'Close')}</div>`, true);
     }
-    if (action === 'facebook-setup-help') {
-      const help = document.getElementById('facebook-setup-help');
-      const accordion = help.closest('details');
-      help.hidden = accordion.open && !help.hidden;
-      if (!help.hidden) accordion.open = true;
-      button.setAttribute('aria-expanded', String(!help.hidden));
+    if (action === 'open-relay') {
+      selectedSite = id;
+      navigatePage('relay');
       return;
     }
-    if (action === 'linkedin-pages') {
-      await api(`/api/sites/${id}/social/linkedin/pages`, 'POST');
-      return await socialDialog(id);
-    }
-    if (action === 'linkedin-start') {
-      const { url } = await api(`/api/sites/${id}/social/linkedin/start`, 'POST');
-      location.assign(url);
-      return;
-    }
-    if (action === 'linkedin-disconnect') {
-      await api(`/api/sites/${id}/social/linkedin/disconnect`, 'POST');
-      return await socialDialog(id);
-    }
-    if (action === 'facebook-start') {
-      const { url } = await api(`/api/sites/${id}/social/facebook/start`, 'POST');
-      location.assign(url);
-      return;
-    }
-    if (action === 'facebook-disconnect') {
-      await api(`/api/sites/${id}/social/facebook/disconnect`, 'POST');
-      return await socialDialog(id);
-    }
-    if (action === 'social') return await socialDialog(id);
+    if (action === 'refresh-relay') return await loadRelayPublishing(id, true);
     if (action === 'relay-accounts') {
-      const form = modal.querySelector('#social-form');
-      const { accounts } = await api(`/api/sites/${id}/social/relay-accounts`);
+      const form = document.getElementById('relay-form');
+      const { accounts } = await api(`/api/sites/${id}/relay/accounts`);
       if (!form?.isConnected) return;
-      for (const platform of ['facebook', 'linkedin']) {
-        const select = form.elements.namedItem('relay-' + platform);
-        const selected = select.value;
-        const options = accounts.filter(account => account.provider === platform);
-        if (selected && !options.some(account => account.id === selected)) {
-          options.push({ id: selected, label: select.selectedOptions[0].textContent + ' (unavailable)' });
-        }
-        select.innerHTML = relayOptions(selected, options);
-      }
-      form.querySelector('#relay-connection-status').textContent = accounts.length
-        ? `Relay connected. ${accounts.length} supported account${accounts.length === 1 ? '' : 's'} available.`
-        : 'Relay connected. Add a Facebook Page or LinkedIn profile in Relay.';
+      showRelayAccounts(form, accounts);
       return;
     }
-    if (action === 'social-accounts') {
-      const { platforms } = await api(`/api/sites/${id}/social/accounts`);
-      return await socialDialog(id, platforms);
-    }
-    if (action === 'social-copy') {
-      const post = modal.socialPosts?.find(item => item.id === id);
-      if (post) { await navigator.clipboard.writeText(post.text); toast('Post text copied.'); }
-      return;
-    }
-    if (action === 'social-post') {
-      const post = modal.socialPosts?.find(item => item.id === id);
-      if (post) return socialPostDialog(modal.dataset.socialSite, post);
+    if (action === 'relay-post' || action === 'relay-copy') {
+      const post = relayView?.result?.posts.find(item => item.id === id);
+      if (!post) return;
+      if (action === 'relay-post') return relayPostDialog(post);
+      await navigator.clipboard.writeText(post.text);
+      return toast('Caption copied.');
     }
     if (action === 'job') { const { job } = await api(`/api/jobs/${id}`); return openDialog('Generation details', `<pre>${e(JSON.stringify(job, null, 2))}</pre>`, true); }
     if (action === 'approve') {
@@ -682,37 +639,35 @@ document.addEventListener('submit', async event => {
   try {
     if (form.id === 'auth-form') { await api(`/api/auth/${register ? 'register' : 'login'}`, 'POST', fields); await refresh(); await restoreRoute(typeof location !== 'undefined' && location.pathname === '/'); startPolling(); return; }
     if (form.id === 'automation-form') { await api(`/api/sites/${form.dataset.id}/automation`, 'POST', { enabled: true, mode: fields.mode, themes: fields.themes.split('\n') }); modal.close(); await refresh(); return toast('Automation saved. The status card will show the next step.'); }
-    if (form.id === 'linkedin-settings-form') {
-      await api(`/api/sites/${form.dataset.id}/social/linkedin/settings`, 'PUT', { clientId: fields.clientId.trim(), clientSecret: fields.clientSecret.trim(), pageAccess: fields.pageAccess === 'on' });
-      form.reset();
-      await socialDialog(form.dataset.id);
-      return toast('LinkedIn app settings saved.');
-    }
-    if (form.id === 'facebook-settings-form') {
-      await api(`/api/sites/${form.dataset.id}/social/facebook/settings`, 'PUT', { appId: fields.appId.trim(), appSecret: fields.appSecret.trim() });
-      form.reset();
-      await socialDialog(form.dataset.id);
-      return toast('Meta app settings saved.');
-    }
-    if (form.id === 'facebook-page-form') {
-      await api(`/api/sites/${form.dataset.id}/social/facebook/connect`, 'POST', { pageId: fields.pageId });
-      await socialDialog(form.dataset.id);
-      return toast('Facebook Page connected. Enable automatic publishing in Social publishing.');
-    }
-    if (form.id === 'social-form') {
-      const selections = new FormData(form);
-      const relayTargets = { facebook: fields['relay-facebook'], linkedin: fields['relay-linkedin'] };
-      await api(`/api/sites/${form.dataset.id}/social`, 'PUT', {
-        path: fields.path, subreddit: fields.subreddit, flairId: fields.flairId, platforms: selections.getAll('platform'),
-        linkedinDestinations: selections.getAll('linkedinDestination'), enabled: fields.enabled === 'on', relayTargets,
+    if (form.id === 'relay-form') {
+      const siteId = form.dataset.id;
+      const result = await api(`/api/sites/${siteId}/relay`, 'PUT', {
+        path: fields.path, enabled: fields.enabled === 'on',
+        relayTargets: { facebook: fields['relay-facebook'], linkedin: fields['relay-linkedin'] },
       });
-      await socialDialog(form.dataset.id);
-      return toast('Social settings saved.');
+      if (form.isConnected) {
+        relayView.result = result;
+        render();
+        toast('Relay destinations saved.');
+      }
+      return;
     }
-    if (form.id === 'social-post-form') {
-      await api(`/api/sites/${form.dataset.site}/social/posts/${form.dataset.id}`, 'PUT', { ...fields, queue: fields.queue === 'on' });
-      await socialDialog(form.dataset.site);
-      return toast('Social post saved.');
+    if (form.id === 'relay-key-form') {
+      const { accounts } = await api('/api/relay/connection', 'PUT', { apiKey: fields.apiKey });
+      if (form.isConnected) {
+        form.reset();
+        relayView.result.relayConfigured = true;
+        document.getElementById('relay-connection').innerHTML = relayConnection(form.dataset.id, true);
+        showRelayAccounts(document.getElementById('relay-form'), accounts);
+        toast('Relay key verified and saved.');
+      }
+      return;
+    }
+    if (form.id === 'relay-post-form') {
+      await api(`/api/sites/${form.dataset.site}/relay/posts/${form.dataset.id}`, 'PUT', { text: fields.text, queue: fields.queue === 'on' });
+      modal.close();
+      await loadRelayPublishing(form.dataset.site, true);
+      return toast('Relay caption saved.');
     }
     if (form.id === 'site-form') {
       const approvedLinks = fields.approvedLinks.split('\n').filter(l => l.trim()).map(line => { const [url, title, type] = line.split('|').map(s => s.trim()); return { url, title: title || url, service: type === 'service' }; });
@@ -730,18 +685,6 @@ document.addEventListener('submit', async event => {
     else errorInDialog(error);
   } finally { if (button) button.disabled = false; }
 });
-
-async function handleFacebookReturn(facebookResult) {
-  if (facebookResult && selectedSite) {
-    try {
-      if (facebookResult === 'failed') throw new Error('Facebook sign-in did not complete. Try connecting again.');
-      if (facebookResult === 'choose') {
-        const { pages } = await api(`/api/sites/${selectedSite}/social/facebook/pages`);
-        openDialog('Choose a Facebook Page', pages.length ? `<form id="facebook-page-form" data-id="${e(selectedSite)}"><label for="facebook-page">Page</label><select name="pageId" id="facebook-page" required><option value="">Select a Page</option>${pages.map(page => `<option value="${e(page.id)}">${e(page.name)}</option>`).join('')}</select><div class="dialog-foot"><button class="primary" type="submit">Connect Page</button></div></form>` : '<p>Facebook returned no Pages with publishing access. Check your Page role and granted permissions.</p>');
-      }
-    } catch (error) { openDialog('Facebook connection', `<p>${e(error.message)}</p>`); }
-  }
-}
 
 if (typeof window !== 'undefined') window.addEventListener('popstate', () => { if (data) restoreRoute().catch(error => toast(error.message)); });
 try { await refresh(); await restoreRoute(typeof location !== 'undefined' && location.pathname === '/'); startPolling(); } catch { authScreen(); }
