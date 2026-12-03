@@ -205,8 +205,23 @@ async function knowledgeDialog(id) {
   openDialog('Website knowledge · ' + siteName(id), `<p>${badge(k.status)} · ${k.indexedPages || 0} indexed pages · ${k.pageCount || 0} saved in current run · ${k.pending || 0} URLs pending</p><p class="help">${e(k.indexType || '')}. The latest completed/partial snapshot is used by the AI; an in-progress resync keeps the previous snapshot available. It supplements independent research.</p>${k.error || k.warning ? `<div class="notice warning">${e(k.error || k.warning)}</div>` : ''}<div class="actions">${btn('knowledge', 'Refresh status', id)}${btn('knowledge-sync', 'Resync website', id)}${pages.length ? btn('knowledge-download', 'Download all Markdown', id) : ''}</div><div class="knowledge-search"><label for="knowledge-query">Find relevant website passages</label><input id="knowledge-query" maxlength="500" placeholder="e.g. services, target audience, software integrations">${btn('knowledge-search', 'Search saved content', id)}<div id="knowledge-search-results" aria-live="polite"></div></div><div class="table-wrap"><table><thead><tr><th>Saved page</th><th>Details</th><th></th></tr></thead><tbody>${pages.map(page => `<tr><td><strong>${e(page.title || page.url)}</strong><p class="help">${e(page.url)}</p></td><td>${page.headings.length} headings · ${page.textLength} characters<p class="help">${e(new Date(page.fetchedAt).toLocaleString())}</p></td><td><button data-action="knowledge-document" data-id="${e(id)}" data-url="${e(page.url)}">View Markdown</button></td></tr>`).join('') || '<tr><td colspan="3">No saved pages yet. Queue a resync and check again after the worker runs.</td></tr>'}</tbody></table></div>${k.errors?.length ? `<details><summary>Skipped or failed URLs (${k.errors.length} recent)</summary><ul>${k.errors.map(item => `<li><strong>${e(item.url)}</strong><br>${e(item.error)}</li>`).join('')}</ul></details>` : ''}<div class="dialog-foot">${btn('close', 'Close')}</div>`, true);
 }
 const socialLabels = { facebook: 'Facebook Page', instagram: 'Instagram professional account', linkedin: 'LinkedIn', reddit: 'Reddit subreddit', tiktok: 'TikTok (manual posting)', youtube: 'YouTube channel' };
+function relayOptions(selected, accounts) {
+  return '<option value="">Direct connection</option>' + accounts.map(account =>
+    `<option value="${e(account.id)}" ${selected === account.id ? 'selected' : ''}>${e(account.label)}</option>`).join('');
+}
 async function socialDialog(siteId, linked) {
-  const { settings, providerConfigured, posts, facebookLoginReady, facebookLinked, facebookAppId, facebookCallback, linkedinClientId, linkedinLoginReady, linkedinCallback, linkedinLinked, linkedinMember, linkedinActive, linkedinPageAccess, linkedinPagesReady, linkedinPages = [] } = await api(`/api/sites/${siteId}/social`);
+  const { settings, relayConfigured, providerConfigured, posts, facebookLoginReady, facebookLinked, facebookAppId, facebookCallback, linkedinClientId, linkedinLoginReady, linkedinCallback, linkedinLinked, linkedinMember, linkedinActive, linkedinPageAccess, linkedinPagesReady, linkedinPages = [] } = await api(`/api/sites/${siteId}/social`);
+  const relayTargets = settings.relayTargets || {};
+  const relayPicker = `<fieldset><legend>Relay publishing</legend>
+    ${relayConfigured ? `<button type="button" data-action="relay-accounts" data-id="${e(siteId)}">Check Relay connection</button>` : `<p class="help">Set Relay credentials on the server for workspace <code>${e(data.user.workspace)}</code>.</p>`}
+    <div id="relay-connection-status" class="help" aria-live="polite"></div>
+    ${['facebook', 'linkedin'].map(platform => {
+      const target = relayTargets[platform];
+      return `<label for="relay-${platform}">${socialLabels[platform]} publishing provider</label>
+        <select id="relay-${platform}" name="relay-${platform}">${relayOptions(target?.id, target ? [target] : [])}</select>`;
+    }).join('')}
+    <p class="help">Choose one Relay account per platform. Relay sends the caption and article URL.</p>
+  </fieldset>`;
   const destinations = Object.entries(socialLabels).map(([platform, label]) => `<label><input type="checkbox" name="platform" value="${platform}" ${settings.platforms.includes(platform) ? 'checked' : ''}> ${label}${linked ? (linked.includes(platform) ? ' · Linked' : ' · Not linked') : ''}</label>`).join('');
   const linkedinTargets = `<fieldset><legend>LinkedIn destinations</legend>
     <label><input type="checkbox" name="linkedinDestination" value="profile" ${(settings.linkedinDestinations || ['profile']).includes('profile') ? 'checked' : ''}> Personal profile · ${e(linkedinMember || 'Connect LinkedIn first')}</label>
@@ -214,7 +229,7 @@ async function socialDialog(siteId, linked) {
     ${linkedinPagesReady ? `<p class="help">Select any combination of your profile and Pages. Use Refresh LinkedIn Pages to update the list.</p>` : '<p class="help">Page selection requires Community Management API approval. Enable approved Page permissions in Configure LinkedIn app, then reconnect LinkedIn.</p>'}
     ${linkedinPagesReady && !linkedinPages.length ? '<p class="help">Refresh LinkedIn Pages to find Pages you can publish to.</p>' : ''}
   </fieldset>`;
-  const rows = posts.map(post => `<tr><td><strong>${e(post.title)}</strong><p class="help">${e(socialLabels[post.platform])}${post.destinationName ? ` · ${e(post.destinationName)}` : ''}</p></td><td>${e(post.status.replaceAll('_', ' '))}${post.error ? `<p class="help">${e(post.error)}</p>` : ''}</td><td><div class="actions">${btn('social-post', 'View post', post.id)}${post.postUrl ? `<a href="${e(post.postUrl)}" target="_blank" rel="noopener noreferrer">Open published post</a>` : ''}</div></td></tr>`).join('');
+  const rows = posts.map(post => `<tr><td><strong>${e(post.title)}</strong><p class="help">${e(socialLabels[post.platform])}${post.relayAccountId ? ' via Relay' : ''}${post.destinationName ? ` · ${e(post.destinationName)}` : ''}</p></td><td>${e(post.status.replaceAll('_', ' '))}${post.error ? `<p class="help">${e(post.error)}</p>` : ''}</td><td><div class="actions">${btn('social-post', 'View post', post.id)}${post.postUrl ? `<a href="${e(post.postUrl)}" target="_blank" rel="noopener noreferrer">${post.status === 'published' ? 'Open published post' : 'Open provider post'}</a>` : ''}</div></td></tr>`).join('');
   const httpsCallback = facebookCallback?.startsWith('https://');
   const facebookSetup = `<section class="meta-setup">
     <button type="button" class="meta-setup-info" data-action="facebook-setup-help" aria-label="How to find your Meta app details" aria-controls="facebook-setup-help" aria-expanded="false" title="How to find your Meta app details">i</button>
@@ -259,17 +274,17 @@ async function socialDialog(siteId, linked) {
       </form>
     </details>
   </section>`;
-  openDialog('Social publishing · ' + siteName(siteId), `${linkedinSetup}<p>${providerConfigured ? 'A Facebook Page connection is configured.' : 'Connect a Facebook Page to publish automatically.'}</p><div class="actions">${facebookLoginReady ? btn('facebook-start', facebookLinked ? 'Change Facebook Page' : 'Log in with Facebook', siteId, 'primary') : '<p class="help">Save your Meta app below. Facebook sign-in becomes available on the HTTPS version of AutoBlog Studio.</p>'}${facebookLinked ? btn('facebook-disconnect', 'Disconnect Facebook', siteId) : ''}</div>${facebookSetup}<p class="help">Website ID <code>${e(siteId)}</code>. Select destinations to prepare drafts. Connected Facebook Pages and LinkedIn profiles can publish automatically once the public article is live. Other destinations provide drafts for manual posting.</p><form id="social-form" data-id="${e(siteId)}">${field('Public article path', 'path', settings.path, 'text', 'placeholder="/blog/{slug}.html"')}<fieldset><legend>Destinations</legend>${destinations}</fieldset>${linkedinTargets}${field('Subreddit (when Reddit is selected)', 'subreddit', settings.subreddit)}${field('Reddit flair ID (optional)', 'flairId', settings.flairId)}<label><input type="checkbox" name="enabled" ${settings.enabled ? 'checked' : ''}> Publish automatically to connected destinations when the article is live</label><div class="dialog-foot">${providerConfigured ? btn('social-accounts', 'Check linked accounts', siteId) : ''}<button class="primary" type="submit">Save social settings</button></div></form><h3>Recent social posts</h3>${rows ? `<div class="table-wrap"><table><thead><tr><th>Article and destination</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="help">Posts appear here when a new article is generated, saved or published.</p>'}`, true);
+  openDialog('Social publishing · ' + siteName(siteId), `${linkedinSetup}<p>${providerConfigured ? 'A Facebook Page connection is configured.' : 'Connect a Facebook Page to publish automatically.'}</p><div class="actions">${facebookLoginReady ? btn('facebook-start', facebookLinked ? 'Change Facebook Page' : 'Log in with Facebook', siteId, 'primary') : '<p class="help">Save your Meta app below. Facebook sign-in becomes available on the HTTPS version of AutoBlog Studio.</p>'}${facebookLinked ? btn('facebook-disconnect', 'Disconnect Facebook', siteId) : ''}</div>${facebookSetup}<p class="help">Website ID <code>${e(siteId)}</code>. Select destinations to prepare drafts. Connected Facebook Pages and LinkedIn profiles can publish automatically once the public article is live. Other destinations provide drafts for manual posting.</p><form id="social-form" data-id="${e(siteId)}">${field('Public article path', 'path', settings.path, 'text', 'placeholder="/blog/{slug}.html"')}<fieldset><legend>Destinations</legend>${destinations}</fieldset>${relayPicker}${linkedinTargets}${field('Subreddit (when Reddit is selected)', 'subreddit', settings.subreddit)}${field('Reddit flair ID (optional)', 'flairId', settings.flairId)}<label><input type="checkbox" name="enabled" ${settings.enabled ? 'checked' : ''}> Publish automatically to connected destinations when the article is live</label><div class="dialog-foot">${providerConfigured ? btn('social-accounts', 'Check linked accounts', siteId) : ''}<button class="primary" type="submit">Save social settings</button></div></form><h3>Recent social posts</h3>${rows ? `<div class="table-wrap"><table><thead><tr><th>Article and destination</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>` : '<p class="help">Posts appear here when a new article is generated, saved or published.</p>'}`, true);
   modal.dataset.socialSite = siteId;
   modal.socialPosts = posts;
 }
 function socialPostDialog(siteId, post) {
-  const editable = ['draft', 'needs_attention', 'manual'].includes(post.status);
+  const editable = !post.relayAttempted && ['draft', 'needs_attention', 'manual'].includes(post.status);
   const linkedin = post.platform === 'linkedin';
   const mediaLabel = { youtube: 'Public HTTPS video URL', linkedin: 'Link preview thumbnail URL' }[post.platform] || 'Public HTTPS media URL';
-  const media = !linkedin || post.destination ? field(mediaLabel, 'mediaUrl', post.mediaUrl, 'url') : '';
+  const media = !post.relayAccountId && (!linkedin || post.destination) ? field(mediaLabel, 'mediaUrl', post.mediaUrl, 'url') : '';
   const articleLink = `<p><a href="${e(post.articleUrl)}" target="_blank" rel="noopener noreferrer">Open public article URL</a></p>`;
-  const preview = linkedin && editable ? `<section class="linkedin-preview" aria-label="LinkedIn link preview">
+  const preview = linkedin && editable && !post.relayAccountId ? `<section class="linkedin-preview" aria-label="LinkedIn link preview">
     <h3>Link preview</h3>
     <a class="linkedin-preview-card" href="${e(post.articleUrl)}" target="_blank" rel="noopener noreferrer">
       ${post.mediaUrl ? `<img src="${e(post.mediaUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : ''}
@@ -610,6 +625,24 @@ document.addEventListener('click', async event => {
       return await socialDialog(id);
     }
     if (action === 'social') return await socialDialog(id);
+    if (action === 'relay-accounts') {
+      const form = modal.querySelector('#social-form');
+      const { accounts } = await api(`/api/sites/${id}/social/relay-accounts`);
+      if (!form?.isConnected) return;
+      for (const platform of ['facebook', 'linkedin']) {
+        const select = form.elements.namedItem('relay-' + platform);
+        const selected = select.value;
+        const options = accounts.filter(account => account.provider === platform);
+        if (selected && !options.some(account => account.id === selected)) {
+          options.push({ id: selected, label: select.selectedOptions[0].textContent + ' (unavailable)' });
+        }
+        select.innerHTML = relayOptions(selected, options);
+      }
+      form.querySelector('#relay-connection-status').textContent = accounts.length
+        ? `Relay connected. ${accounts.length} supported account${accounts.length === 1 ? '' : 's'} available.`
+        : 'Relay connected. Add a Facebook Page or LinkedIn profile in Relay.';
+      return;
+    }
     if (action === 'social-accounts') {
       const { platforms } = await api(`/api/sites/${id}/social/accounts`);
       return await socialDialog(id, platforms);
@@ -667,8 +700,12 @@ document.addEventListener('submit', async event => {
       return toast('Facebook Page connected. Enable automatic publishing in Social publishing.');
     }
     if (form.id === 'social-form') {
-      const platforms = new FormData(form).getAll('platform');
-      await api(`/api/sites/${form.dataset.id}/social`, 'PUT', { ...fields, platforms, linkedinDestinations: new FormData(form).getAll('linkedinDestination'), enabled: fields.enabled === 'on' });
+      const selections = new FormData(form);
+      const relayTargets = { facebook: fields['relay-facebook'], linkedin: fields['relay-linkedin'] };
+      await api(`/api/sites/${form.dataset.id}/social`, 'PUT', {
+        path: fields.path, subreddit: fields.subreddit, flairId: fields.flairId, platforms: selections.getAll('platform'),
+        linkedinDestinations: selections.getAll('linkedinDestination'), enabled: fields.enabled === 'on', relayTargets,
+      });
       await socialDialog(form.dataset.id);
       return toast('Social settings saved.');
     }

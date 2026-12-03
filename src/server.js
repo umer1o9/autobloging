@@ -199,7 +199,9 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
             store.list('job', workspace), domain.social.publishedArticleIds(workspace)
           ]);
           const sites = await Promise.all(siteRecords.map(async s => ({
-            ...domain.safeSite(s), linkedinActive: !!linkedinConnection(s), facebookActive: domain.social.facebookConnected(s),
+            ...domain.safeSite(s),
+            linkedinActive: domain.social.relayTarget(s, 'linkedin') ? domain.social.relay.configured(workspace) : !!linkedinConnection(s),
+            facebookActive: domain.social.relayTarget(s, 'facebook') ? domain.social.relay.configured(workspace) : domain.social.facebookConnected(s),
             reservedCents: await domain.reserved(workspace, s.id), knowledge: knowledgeSummary(await store.getKnowledge(workspace, s.id))
           })));
           const articles = articleRecords.map(({ content, research, ...a }) => ({
@@ -320,7 +322,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
           throw new AppError(405, 'Method not allowed.');
         }
 
-        if ((match = path.match(/^\/api\/sites\/([^/]+)\/social(?:\/(accounts|posts\/([a-f0-9-]+)))?$/))) {
+        if ((match = path.match(/^\/api\/sites\/([^/]+)\/social(?:\/(accounts|relay-accounts|posts\/([a-f0-9-]+)))?$/))) {
           const site = await domain.need('site', workspace, match[1]);
           if (!match[2] && method === 'GET') return send(res, 200, { ...await domain.social.view(workspace, site), facebookLoginReady: facebookFor(site).configured, facebookAppId: site.facebookApp?.id || '', facebookCallback: new URL('/facebook/callback', origin).href, facebookLinked: !!site.facebookConnection, linkedinClientId: site.linkedinApp?.id || '',
             linkedinLoginReady: linkedinLogin(origin, site.linkedinApp).configured, linkedinCallback: new URL('/linkedin/callback', origin).href,
@@ -331,6 +333,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
             return send(res, 200, await domain.social.view(workspace, await domain.need('site', workspace, site.id)));
           }
           if (match[2] === 'accounts' && method === 'GET') return send(res, 200, { platforms: await domain.social.connectedAccounts(site) });
+          if (match[2] === 'relay-accounts' && method === 'GET') return send(res, 200, { accounts: await domain.social.relayAccounts(workspace) });
           if (match[3] && method === 'PUT') {
             await domain.social.edit(workspace, site.id, match[3], await body(req));
             return send(res, 200, { ok: true });
