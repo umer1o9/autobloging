@@ -5,7 +5,7 @@ import { knowledgeSummary } from './website-knowledge.js';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import { promisify } from 'node:util';
 import { Store } from './store.js';
 import { Domain, AppError, hash } from './domain.js';
@@ -16,6 +16,13 @@ const derive = promisify(scrypt);
 async function passwordHash(password, salt = randomBytes(16).toString('hex')) { return `${salt}:${(await derive(password, salt, 64)).toString('hex')}`; }
 async function verify(password, saved) { const check = await passwordHash(password, saved.split(':')[0]); return timingSafeEqual(Buffer.from(check), Buffer.from(saved)); }
 const publicDir = fileURLToPath(new URL('../public/', import.meta.url));
+const versionedAssets = /\b(href|src)="\/(app\.js|style\.css|article\.css|favicon\.png)"/g;
+function studioHtml() {
+  return readFileSync(resolve(publicDir, 'index.html'), 'utf8').replace(versionedAssets, (_, attribute, filename) => {
+    const version = createHash('sha256').update(readFileSync(resolve(publicDir, filename))).digest('hex').slice(0, 12);
+    return `${attribute}="/${filename}?v=${version}"`;
+  });
+}
 function allowedAdminOrigins(origin) {
   const configured = new URL(origin), allowed = new Set([configured.origin]);
   if (configured.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(configured.hostname)) {
@@ -218,7 +225,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
       if (method !== 'GET' || !file) throw new AppError(404, 'Not found.');
       const contentType = file[1].startsWith('text/') ? file[1] + '; charset=utf-8' : file[1];
       res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
-      res.end(readFileSync(resolve(publicDir, file[0])));
+      res.end(file[0] === 'index.html' ? studioHtml() : readFileSync(resolve(publicDir, file[0])));
     } catch (error) {
       if (!error.status || error.status >= 500) console.error(JSON.stringify({ event: 'http.request_failed', requestId, method: req.method, path: req.url.split('?')[0], status: error.status || 500, code: error.code || 'APPLICATION_ERROR' }));
       if (!res.headersSent) send(res, error.status || 500, { error: error.status ? error.message : 'Unexpected server error.', requestId }); else res.end();

@@ -22,7 +22,9 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
     assert.match(routed.headers.get('content-type'), /text\/html/);
     const html = await routed.text();
     assert.match(html, /<div id="app">/);
-    assert.match(html, /rel="icon"[^>]+href="\/favicon\.png"/);
+    assert.match(html, /rel="icon"[^>]+href="\/favicon\.png\?v=[a-f0-9]{12}"/);
+    assert.match(html, /src="\/app\.js\?v=[a-f0-9]{12}"/);
+    assert.match(html, /href="\/style\.css\?v=[a-f0-9]{12}"/);
   }
   for (const path of ['/autoblog-logo.png', '/favicon.png']) {
     const asset = await fetch(origin + path);
