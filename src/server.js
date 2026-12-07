@@ -154,6 +154,10 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
           return send(res, 200, { accounts });
         }
         if (path === '/api/sites' && method === 'POST') return send(res, 201, { site: await domain.saveSite(workspace, await body(req)) });
+        if (path === '/api/site-settings/suggestions' && method === 'POST') {
+          const { url } = await body(req);
+          return send(res, 200, { suggestions: await domain.websiteSettingsSuggestions(url) });
+        }
         let match;
         if ((match = path.match(/^\/api\/sites\/([^/]+)\/relay(?:\/(accounts|posts\/([a-f0-9-]+)))?$/))) {
           const site = await domain.need('site', workspace, match[1]);
@@ -202,11 +206,18 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
         if ((match = path.match(/^\/api\/articles\/([^/]+)\/(approve|reject|schedule|unpublish)$/)) && method === 'POST') return send(res, 200, { article: await domain.transition(workspace, match[1], match[2], await body(req), user.id) });
         throw new AppError(404, 'Endpoint not found.');
       }
-      const files = { '/article.css': ['article.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+      const files = {
+        '/article.css': ['article.css', 'text/css'],
+        '/app.js': ['app.js', 'text/javascript'],
+        '/style.css': ['style.css', 'text/css'],
+        '/autoblog-logo.png': ['autoblog-logo.png', 'image/png'],
+        '/favicon.png': ['favicon.png', 'image/png'],
+      };
       const appRoutes = new Set(['/', ...Object.values({ automation: '/automation', overview: '/overview', sites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', jobs: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing' })]);
       const file = files[path] || (appRoutes.has(path) || /^\/articles\/[^/]+$/.test(path) ? ['index.html', 'text/html'] : null);
       if (method !== 'GET' || !file) throw new AppError(404, 'Not found.');
-      res.writeHead(200, { 'content-type': `${file[1]}; charset=utf-8`, 'cache-control': 'no-store' });
+      const contentType = file[1].startsWith('text/') ? file[1] + '; charset=utf-8' : file[1];
+      res.writeHead(200, { 'content-type': contentType, 'cache-control': 'no-store' });
       res.end(readFileSync(resolve(publicDir, file[0])));
     } catch (error) {
       if (!error.status || error.status >= 500) console.error(JSON.stringify({ event: 'http.request_failed', requestId, method: req.method, path: req.url.split('?')[0], status: error.status || 500, code: error.code || 'APPLICATION_ERROR' }));

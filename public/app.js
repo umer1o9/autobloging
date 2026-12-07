@@ -116,9 +116,11 @@ function openDialog(title, body, wide = false) { modal.className = wide ? 'dialo
 function errorInDialog(error) { const node = document.querySelector('#dialog-error'); if (node) { node.textContent = error.message; node.classList.remove('hidden'); } else toast(error.message); }
 const field = (label, name, value = '', type = 'text', extra = '') => `<label for="${name}">${label}</label><input id="${name}" name="${name}" type="${type}" value="${e(value)}" ${extra}>`;
 const area = (label, name, value = '', help = '') => `<label for="${name}">${label}</label><textarea id="${name}" name="${name}">${e(value)}</textarea>${help ? `<span class="help">${help}</span>` : ''}`;
+const studioLogo = '<img class="brand" src="/autoblog-logo.png" alt="AutoBlog Studio" width="640" height="213">';
+const studioCredit = 'Developed by <a class="studio-credit" href="https://snapkodex.com/" target="_blank" rel="noopener noreferrer">SnapKodex</a>';
 function authScreen() {
   clearInterval(refreshTimer);
-  app.innerHTML = `<div class="auth"><section class="auth-story"><div class="brand"><div class="logo">a</div><div>autoblog <span>studio</span></div></div><h1>Good content.<br>Every website.<br>One workspace.</h1><p>Move from a promising idea to a reviewed article, then deliver it to any website through one simple API.</p><div class="auth-flow"><div>01 &nbsp; Plan content for each website</div><div>02 &nbsp; Research, write, and review</div><div>03 &nbsp; Publish on your schedule</div></div><footer>Set your themes. Choose your review policy. Automate publishing.</footer></section><section class="auth-form"><div class="auth-form-inner"><div class="eyebrow">Your content operations, together</div><h2>${register ? 'Create your workspace' : 'Welcome back'}</h2><p class="subtext">${register ? 'Start with your first website. Add more whenever you’re ready.' : 'Sign in to continue your publishing workflow.'}</p><form id="auth-form">${register ? field('Workspace name', 'name', '', 'text', 'required placeholder="e.g. Acme content team" maxlength="100"') : ''}${field('Email address', 'email', '', 'email', 'required autocomplete="email" placeholder="you@company.com"')}${field('Password', 'password', '', 'password', `required minlength="12" maxlength="256" autocomplete="${register ? 'new-password' : 'current-password'}"`)}<span class="help">At least 12 characters.</span><div id="auth-error" class="error hidden" role="alert"></div><button class="primary" type="submit">${register ? 'Create workspace →' : 'Sign in →'}</button></form><div class="auth-toggle">${register ? 'Already have a workspace?' : 'New to AutoBlog?'} ${btn('toggle-auth', register ? 'Sign in' : 'Create workspace', '', 'ghost')}</div><p class="footer-note">Local development preview · Your data stays in this installation.</p></div></section></div>`;
+  app.innerHTML = `<div class="auth"><section class="auth-story">${studioLogo}<h1>Good content.<br>Every website.<br>One workspace.</h1><p>Move from a promising idea to a reviewed article, then deliver it to any website through one simple API.</p><div class="auth-flow"><div>01 &nbsp; Plan content for each website</div><div>02 &nbsp; Research, write, and review</div><div>03 &nbsp; Publish on your schedule</div></div><footer>Set your themes. Choose your review policy. Automate publishing.</footer></section><section class="auth-form"><div class="auth-form-inner"><div class="mobile-brand">${studioLogo}</div><div class="eyebrow">Your content operations, together</div><h2>${register ? 'Create your workspace' : 'Welcome back'}</h2><p class="subtext">${register ? 'Start with your first website. Add more whenever you’re ready.' : 'Sign in to continue your publishing workflow.'}</p><form id="auth-form">${register ? field('Workspace name', 'name', '', 'text', 'required placeholder="e.g. Acme content team" maxlength="100"') : ''}${field('Email address', 'email', '', 'email', 'required autocomplete="email" placeholder="you@company.com"')}${field('Password', 'password', '', 'password', `required minlength="12" maxlength="256" autocomplete="${register ? 'new-password' : 'current-password'}"`)}<span class="help">At least 12 characters.</span><div id="auth-error" class="error hidden" role="alert"></div><button class="primary" type="submit">${register ? 'Create workspace →' : 'Sign in →'}</button></form><div class="auth-toggle">${register ? 'Already have a workspace?' : 'New to AutoBlog?'} ${btn('toggle-auth', register ? 'Sign in' : 'Create workspace', '', 'ghost')}</div><p class="footer-note">${studioCredit}</p></div></section></div>`;
 }
 async function refresh() { data = await api('/api/dashboard'); if (page === 'api') await loadDeliveryDocs(); if (filterWorkspace !== filterKey()) readViewState(); if (selectedSite && !data.sites.some(s => s.id === selectedSite)) { selectedSite = ''; syncViewUrl(); } render(); }
 function startPolling() { clearInterval(refreshTimer); refreshTimer = setInterval(async () => { if (modal.open || page === 'relay') return; try { await refresh(); } catch { /* Keep current view during temporary connection failures. */ } }, 10000); }
@@ -369,6 +371,16 @@ function jobsPage() {
   const jobs = filtered(data.jobs);
   return heading('Generation activity', 'Follow research, writing, validation, and failures for each job.') + `<div class="notice warning"><div><strong>Reservations are not actual charges</strong>Job allowances stay reserved for the month, including failed attempts. Billing reconciliation and provider-enforced spend caps are not implemented in this local milestone.</div></div><section class="panel">${jobs.length ? `<div class="table-wrap"><table><thead><tr><th>Topic</th><th>Stage</th><th>Status</th><th>Date &amp; time</th><th>Last message</th><th>Reserved</th><th></th></tr></thead><tbody>${jobs.map(j => `<tr><td class="row-title">${e(data.topics.find(t => t.id === j.topicId)?.title)}<small>${e(siteName(j.siteId))}</small></td><td>${e(j.stage)}</td><td>${badge(j.status)}</td><td>${activityTime(j)}</td><td>${e(j.error || (j.retryAt ? `Next retry: ${new Date(j.retryAt).toLocaleString()}` : 'No error'))}</td><td>${usd(j.reservedCents)}</td><td>${btn('job', 'Details', j.id)}</td></tr>`).join('')}</tbody></table></div>` : empty('↻', 'No generation jobs yet', 'AI jobs appear here after you configure a provider and generate a topic.')}</section>`;
 }
+function generationDetails(job) {
+  const message = job.error || job.providerError?.message ||
+    (job.status === 'failed' ? 'No error message was recorded for this job.' : '');
+  const summary = message ? `<section class="error generation-error" aria-labelledby="generation-error-title">
+    <h3 id="generation-error-title">${job.status === 'failed' ? 'Article generation failed' : 'Latest generation error'}</h3>
+    <p>${e(message)}</p>
+    ${job.stage ? `<p>Stage · ${e(job.stage)}</p>` : ''}
+  </section>` : '';
+  return openDialog('Generation details', `${summary}<h3>Job response</h3><pre>${e(JSON.stringify(job, null, 2))}</pre>`, true);
+}
 function siteDeliveryDocumentation(site) {
   const base = location.origin, endpoint = `${base}/api/v1/sites/${encodeURIComponent(site.id)}/articles`;
   const slug = data.articles.find(article => article.siteId === site.id && article.status === 'published' && article.slug)?.slug || 'ARTICLE_SLUG';
@@ -457,15 +469,78 @@ function render() {
   const pages = [['automation', '▷', 'Automation'], ['overview', '◫', 'Overview'], ['websites', '⌘', 'Websites'], ['topics', '≡', 'Topic queue'], ['review', '▤', 'Article library'], ['calendar', '▦', 'Calendar'], ['relay', '↗', 'Relay publishing'], ['activity', '↻', 'Activity'], ['api', '⤴', 'Delivery API'], ['mcp', '⌘', 'MCP connection']];
   const views = { automation: automationPage, overview, websites, topics: topicsPage, review: () => heading('Article library', 'Review the evidence, refine the draft, and approve the exact version you read.') + `<section class="panel">${articleTable(filtered(data.articles))}</section>`, calendar, relay: relayPublishing, activity: jobsPage, api: integration, mcp: mcpIntegration, article: fullArticleView };
   const pageLabel = page === 'article' ? 'Full article' : pages.find(item => item[0] === page)?.[2];
-  app.innerHTML = `<div class="shell"><aside class="sidebar"><div class="brand"><div class="logo">a</div><div>autoblog <span>studio</span></div></div><div class="workspace-label">WORKSPACE</div><div class="workspace-card">${e(data.user.name)}<small>Multi-website publishing</small></div><nav>${pages.map(([id, icon, label]) => `<button data-action="nav-${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}${id === 'review' && data.articles.filter(a => a.status === 'draft').length ? `<span class="nav-count">${data.articles.filter(a => a.status === 'draft').length}</span>` : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-badge"><span class="dot"></span> Local development · v0.2</div>${btn('logout', 'Sign out', '', 'ghost')}</div></aside><main class="main"><header class="topbar"><div>Workspace &nbsp; / &nbsp; ${e(pageLabel || '')}</div><div class="topbar-right"><select id="site-filter" aria-label="Filter by website"><option value="">All websites</option>${data.sites.map(s => `<option value="${s.id}" ${selectedSite === s.id ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select><div class="avatar" title="${e(data.user.email)}">${e(data.user.name.slice(0, 2).toUpperCase())}</div></div></header><div class="content ${page === 'article' ? 'reader-layout' : ''}">${views[page]() }<p class="footer-note">AutoBlog Studio · Published articles are available through your delivery API.</p></div></main></div>`;
+  app.innerHTML = `<div class="shell"><aside class="sidebar">${studioLogo}<div class="workspace-label">WORKSPACE</div><div class="workspace-card">${e(data.user.name)}<small>Multi-website publishing</small></div><nav>${pages.map(([id, icon, label]) => `<button data-action="nav-${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}${id === 'review' && data.articles.filter(a => a.status === 'draft').length ? `<span class="nav-count">${data.articles.filter(a => a.status === 'draft').length}</span>` : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-badge"><span class="dot"></span> Local development · v0.2</div>${btn('logout', 'Sign out', '', 'ghost')}</div></aside><main class="main"><header class="topbar"><div>Workspace &nbsp; / &nbsp; ${e(pageLabel || '')}</div><div class="topbar-right"><select id="site-filter" aria-label="Filter by website"><option value="">All websites</option>${data.sites.map(s => `<option value="${s.id}" ${selectedSite === s.id ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select><div class="avatar" title="${e(data.user.email)}">${e(data.user.name.slice(0, 2).toUpperCase())}</div></div></header><div class="content ${page === 'article' ? 'reader-layout' : ''}">${views[page]() }<footer class="footer-note">${studioCredit}</footer></div></main></div>`;
 }
+const websiteSuggestionFields = ['audience', 'brandVoice', 'imageStyle', 'approvedLinks'];
+const websiteSuggestionState = new WeakMap();
+const formatApprovedLinks = (links = []) => links.map(link => `${link.url} | ${link.title}${link.service ? ' | service' : ''}`).join('\n');
+
+async function loadWebsiteSuggestions(form, explicit = false) {
+  const state = websiteSuggestionState.get(form);
+  const urlField = form.elements.namedItem('url');
+  const url = urlField.value.trim();
+  const status = form.querySelector('#website-suggestions-status');
+  if (!url || !urlField.validity.valid) {
+    state.request++;
+    state.pending = null;
+    status.textContent = explicit ? 'Enter the public website URL first.' : '';
+    return;
+  }
+  if (state.pending && state.url === url) return state.pending;
+  if (url !== state.url) {
+    for (const [name, value] of state.filled) {
+      const field = form.elements.namedItem(name);
+      if (!state.touched.has(name) && field.value === value) field.value = '';
+    }
+    state.filled.clear();
+  }
+  const blanks = websiteSuggestionFields.filter(name => {
+    const field = form.elements.namedItem(name);
+    return !field.value.trim() && (!state.touched.has(name) || explicit);
+  });
+  if (!blanks.length) {
+    if (explicit) status.textContent = 'Clear any field you want to refill, then look up suggestions again.';
+    return;
+  }
+  const request = ++state.request;
+  state.url = url;
+  status.textContent = 'Reading the website for suggestions…';
+  const pending = (async () => {
+    try {
+      const { suggestions } = await api('/api/site-settings/suggestions', 'POST', { url });
+      if (!form.isConnected || state.request !== request || urlField.value.trim() !== url) return;
+      const items = { ...suggestions, approvedLinks: formatApprovedLinks(suggestions.approvedLinks) };
+      let filled = 0;
+      for (const name of blanks) {
+        const field = form.elements.namedItem(name);
+        if (field.value.trim() || !items[name] || state.editedAt.get(name) === request) continue;
+        field.value = items[name];
+        state.filled.set(name, items[name]);
+        filled++;
+      }
+      status.textContent = filled
+        ? 'Website suggestions added. Review or edit them before saving.'
+        : 'The website did not provide suggestions for the empty fields.';
+    } catch (error) {
+      if (form.isConnected && state.request === request && urlField.value.trim() === url) status.textContent = error.message;
+    }
+  })();
+  state.pending = pending;
+  await pending;
+  if (state.pending === pending) state.pending = null;
+}
+
 function siteDialog(id) {
   const site = data.sites.find(s => s.id === id);
   const image = site?.imageGeneration || {}, available = data.provider.images || { configured: {}, defaults: {}, models: {} };
   const defaultProvider = image.provider || (available.configured.gemini ? 'gemini' : available.configured.openai ? 'openai' : 'none');
   const defaultModel = image.model || available.defaults[defaultProvider] || '';
   const modelOptions = Object.values(available.models || {}).flat().map(model => `<option value="${e(model.id)}">${e(model.label)}</option>`).join('');
-  openDialog(site ? 'Website settings' : 'Add a website', `<form id="site-form" data-id="${e(id || '')}">${field('Website name', 'name', site?.name, 'text', 'required maxlength="100" placeholder="e.g. Acme Insights"')}${field('Website URL', 'url', site?.url, 'url', 'required placeholder="https://example.com"')}<div class="form-grid"><div>${field('Publishing timezone', 'timezone', site?.timezone || 'Asia/Karachi', 'text', 'required')}</div><div>${field('Monthly article target', 'monthlyVolume', site?.monthlyVolume || 12, 'number', 'min="1" max="10000" required')}</div><div>${field('Monthly AI budget (USD)', 'monthlyBudget', site ? site.monthlyBudgetCents / 100 : 25, 'number', 'min="0" step="0.01" required')}</div><div>${field('Reserved allowance per job (USD)', 'jobBudget', site ? site.jobBudgetCents / 100 : 1, 'number', 'min="0" step="0.01" required')}</div><div>${field('Maximum drafts awaiting review', 'reviewCapacity', site?.reviewCapacity || 5, 'number', 'min="1" max="1000" required')}</div></div><span class="help">Budget reservations control whether a job starts. Actual provider charges are not yet reconciled.</span>${area('Target audience', 'audience', site?.audience, '')}${area('Brand voice and editorial guidance', 'brandVoice', site?.brandVoice, 'Optional for now. Choose automatic publishing or one approval in Automation.')}${area('Approved internal links', 'approvedLinks', site?.approvedLinks.map(l => `${l.url} | ${l.title}${l.service ? ' | service' : ''}`).join('\n'), 'One per line: URL | Label | service (mark at least one service link). Add 3–5 links on this website’s origin before generating.')}<details open><summary>Article images</summary><div class="form-grid"><div><label for="imageProvider">Image provider</label><select id="imageProvider" name="imageProvider"><option value="none" ${defaultProvider === 'none' ? 'selected' : ''}>No automatic images</option><option value="gemini" ${defaultProvider === 'gemini' ? 'selected' : ''}>Gemini${available.configured.gemini ? ' · ready' : ' · key required'}</option><option value="openai" ${defaultProvider === 'openai' ? 'selected' : ''}>OpenAI${available.configured.openai ? ' · ready' : ' · key required'}</option></select></div><div>${field('Image model', 'imageModel', defaultModel, 'text', 'list="image-model-options" placeholder="Model ID"')}<datalist id="image-model-options">${modelOptions}</datalist></div><div><label for="imageQuality">Image quality</label><select id="imageQuality" name="imageQuality"><option value="low" ${image.quality !== 'medium' && image.quality !== 'high' ? 'selected' : ''}>Low · economical</option><option value="medium" ${image.quality === 'medium' ? 'selected' : ''}>Medium</option><option value="high" ${image.quality === 'high' ? 'selected' : ''}>High</option></select></div><div>${field('Images inside each article', 'inlineImageCount', image.inlineImageCount ?? 2, 'number', 'min="0" max="4" required')}</div></div>${area('Website image style', 'imageStyle', image.style, 'Optional. Example: clean editorial vector diagrams, warm white background, navy forms, muted green accent, no gradients. The same direction is applied to every article image.')}<label><input type="checkbox" name="autoGenerateImages" ${image.autoGenerate ? 'checked' : ''}>Automatically generate one cover image and the selected number of useful article images</label><span class="help">The system selects sections where a diagram or explanatory visual adds the most value. Model IDs remain editable so any supported small or large image model can be selected. Generated files are stored by this installation and delivered with the article. Provider charges are currently unreconciled.</span></details>${site ? `<label><input type="checkbox" name="generationPaused" ${site.generationPaused ? 'checked' : ''}>Pause new AI generation</label><label><input type="checkbox" name="publicationPaused" ${site.publicationPaused ? 'checked' : ''}>Pause scheduled publication</label>` : ''}<div class="dialog-foot">${btn('close', 'Cancel')}<button class="primary" type="submit">${site ? 'Save settings' : 'Add website'}</button></div></form>`);
+  openDialog(site ? 'Website settings' : 'Add a website', `<form id="site-form" data-id="${e(id || '')}">${field('Website name', 'name', site?.name, 'text', 'required maxlength="100" placeholder="e.g. Acme Insights"')}${field('Website URL', 'url', site?.url, 'url', 'required placeholder="https://example.com"')}<div class="form-grid"><div>${field('Publishing timezone', 'timezone', site?.timezone || 'Asia/Karachi', 'text', 'required')}</div><div>${field('Monthly article target', 'monthlyVolume', site?.monthlyVolume || 12, 'number', 'min="1" max="10000" required')}</div><div>${field('Monthly AI budget (USD)', 'monthlyBudget', site ? site.monthlyBudgetCents / 100 : 25, 'number', 'min="0" step="0.01" required')}</div><div>${field('Reserved allowance per job (USD)', 'jobBudget', site ? site.jobBudgetCents / 100 : 1, 'number', 'min="0" step="0.01" required')}</div><div>${field('Maximum drafts awaiting review', 'reviewCapacity', site?.reviewCapacity || 5, 'number', 'min="1" max="1000" required')}</div></div><span class="help">Budget reservations control whether a job starts. Actual provider charges are not yet reconciled.</span><div class="actions website-suggestions"><button type="button" data-action="website-suggestions">Look up website suggestions</button></div><p id="website-suggestions-status" class="help" aria-live="polite"></p>${area('Target audience', 'audience', site?.audience, '')}${area('Brand voice and editorial guidance', 'brandVoice', site?.brandVoice)}${area('Approved internal links', 'approvedLinks', formatApprovedLinks(site?.approvedLinks), 'One per line: URL | Label | service (mark at least one service link). Add 3–5 links on this website’s origin before generating.')}<details open><summary>Article images</summary><div class="form-grid"><div><label for="imageProvider">Image provider</label><select id="imageProvider" name="imageProvider"><option value="none" ${defaultProvider === 'none' ? 'selected' : ''}>No automatic images</option><option value="gemini" ${defaultProvider === 'gemini' ? 'selected' : ''}>Gemini${available.configured.gemini ? ' · ready' : ' · key required'}</option><option value="openai" ${defaultProvider === 'openai' ? 'selected' : ''}>OpenAI${available.configured.openai ? ' · ready' : ' · key required'}</option></select></div><div>${field('Image model', 'imageModel', defaultModel, 'text', 'list="image-model-options" placeholder="Model ID"')}<datalist id="image-model-options">${modelOptions}</datalist></div><div><label for="imageQuality">Image quality</label><select id="imageQuality" name="imageQuality"><option value="low" ${image.quality !== 'medium' && image.quality !== 'high' ? 'selected' : ''}>Low · economical</option><option value="medium" ${image.quality === 'medium' ? 'selected' : ''}>Medium</option><option value="high" ${image.quality === 'high' ? 'selected' : ''}>High</option></select></div><div>${field('Images inside each article', 'inlineImageCount', image.inlineImageCount ?? 2, 'number', 'min="0" max="4" required')}</div></div>${area('Website image style', 'imageStyle', image.style, 'Optional. Example: clean editorial vector diagrams, warm white background, navy forms, muted green accent, no gradients. The same direction is applied to every article image.')}<label><input type="checkbox" name="autoGenerateImages" ${image.autoGenerate ? 'checked' : ''}>Automatically generate one cover image and the selected number of useful article images</label><span class="help">The system selects sections where a diagram or explanatory visual adds the most value. Model IDs remain editable so any supported small or large image model can be selected. Generated files are stored by this installation and delivered with the article. Provider charges are currently unreconciled.</span></details>${site ? `<label><input type="checkbox" name="generationPaused" ${site.generationPaused ? 'checked' : ''}>Pause new AI generation</label><label><input type="checkbox" name="publicationPaused" ${site.publicationPaused ? 'checked' : ''}>Pause scheduled publication</label>` : ''}<div class="dialog-foot">${btn('close', 'Cancel')}<button class="primary" type="submit">${site ? 'Save settings' : 'Add website'}</button></div></form>`);
+  const form = modal.querySelector('#site-form');
+  if (!form) return;
+  websiteSuggestionState.set(form, { url: site?.url || '', request: 0, touched: new Set(), filled: new Map(), editedAt: new Map() });
+  if (site && !site.editorialReviewed) void loadWebsiteSuggestions(form);
 }
 function topicDialog() {
   if (!data.sites.length) return siteDialog();
@@ -499,8 +574,18 @@ function readArticleFields() {
     references: [...document.querySelectorAll('.article-source')].map((_, i) => ({ title: value(`source-${i}-title`), url: value(`source-${i}-url`), evidence: value(`source-${i}-evidence`) })).filter(r => r.title || r.url || r.evidence), authorBio: { name: value('author-bio-name'), bio: value('author-bio-text') }, callToAction: { heading: value('cta-heading'), description: value('cta-description'), label: value('cta-label'), url: value('cta-url') },
     internalLinks: [...document.querySelectorAll('input[name=internal-link]:checked')].map(node => { const { title, url } = site.approvedLinks[Number(node.value)]; return { title, url }; }) };
 }
-document.addEventListener('input', event => { if (event.target.closest('#article-fields')) editingArticle.dirty = true; });
+document.addEventListener('input', event => {
+  if (event.target.closest('#article-fields')) editingArticle.dirty = true;
+  const form = event.target.closest('#site-form');
+  if (form && websiteSuggestionFields.includes(event.target.name)) {
+    const state = websiteSuggestionState.get(form);
+    state.touched.add(event.target.name);
+    state.editedAt.set(event.target.name, state.request);
+    state.filled.delete(event.target.name);
+  }
+});
 document.addEventListener('change', event => {
+  if (event.target.id === 'url' && event.target.form?.id === 'site-form') void loadWebsiteSuggestions(event.target.form);
   if (['site-filter', 'website-summary-select', 'api-documentation-site', 'relay-website'].includes(event.target.id)) selectWebsite(event.target.value);
   if (event.target.id === 'calendar-date' && validDate(event.target.value)) {
     calendarDate = event.target.value; calendarMonth = calendarDate.slice(0, 7); syncViewUrl(false); render();
@@ -593,6 +678,7 @@ document.addEventListener('click', async event => {
       if (action === 'knowledge-download') return downloadApiFile(`${id}-website-knowledge.md`, markdown, 'text/markdown;charset=utf-8');
       return openDialog('Saved website page', `<pre class="knowledge-markdown">${e(markdown)}</pre><div class="dialog-foot"><button data-action="knowledge-download" data-id="${e(id)}" data-url="${e(url)}">Download page Markdown</button>${btn('knowledge', 'Back to saved pages', id)}${btn('close', 'Close')}</div>`, true);
     }
+    if (action === 'website-suggestions') return await loadWebsiteSuggestions(button.form, true);
     if (action === 'open-relay') {
       selectedSite = id;
       navigatePage('relay');
@@ -613,7 +699,7 @@ document.addEventListener('click', async event => {
       await navigator.clipboard.writeText(post.text);
       return toast('Caption copied.');
     }
-    if (action === 'job') { const { job } = await api(`/api/jobs/${id}`); return openDialog('Generation details', `<pre>${e(JSON.stringify(job, null, 2))}</pre>`, true); }
+    if (action === 'job') { const { job } = await api(`/api/jobs/${id}`); return generationDetails(job); }
     if (action === 'approve') {
       if (editingArticle.dirty) throw new Error('Save your changes and review the updated preview before approval.');
       if (!editingArticle.validation.valid) throw new Error('Resolve the validation issues and save before approval.');
@@ -670,8 +756,11 @@ document.addEventListener('submit', async event => {
       return toast('Relay caption saved.');
     }
     if (form.id === 'site-form') {
+      await websiteSuggestionState.get(form)?.pending;
+      if (!form.isConnected) return;
+      Object.assign(fields, Object.fromEntries(new FormData(form)));
       const approvedLinks = fields.approvedLinks.split('\n').filter(l => l.trim()).map(line => { const [url, title, type] = line.split('|').map(s => s.trim()); return { url, title: title || url, service: type === 'service' }; });
-      const payload = { ...fields, monthlyVolume: Number(fields.monthlyVolume), monthlyBudget: Number(fields.monthlyBudget), jobBudget: Number(fields.jobBudget), reviewCapacity: Number(fields.reviewCapacity), inlineImageCount: Number(fields.inlineImageCount), approvedLinks, autoGenerateImages: fields.autoGenerateImages === 'on', generationPaused: fields.generationPaused === 'on', publicationPaused: fields.publicationPaused === 'on' };
+      const payload = { ...fields, editorialReviewed: true, monthlyVolume: Number(fields.monthlyVolume), monthlyBudget: Number(fields.monthlyBudget), jobBudget: Number(fields.jobBudget), reviewCapacity: Number(fields.reviewCapacity), inlineImageCount: Number(fields.inlineImageCount), approvedLinks, autoGenerateImages: fields.autoGenerateImages === 'on', generationPaused: fields.generationPaused === 'on', publicationPaused: fields.publicationPaused === 'on' };
       await api(`/api/sites${form.dataset.id ? `/${form.dataset.id}` : ''}`, form.dataset.id ? 'PUT' : 'POST', payload); modal.close(); await refresh(); return toast('Website settings saved.');
     }
     if (form.id === 'topic-form') { await api(`/api/sites/${fields.siteId}/topics`, 'POST', { ...fields, priority: Number(fields.priority) }); modal.close(); await refresh(); navigatePage('topics'); return toast('Topic added to the queue.'); }

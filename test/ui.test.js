@@ -4,6 +4,66 @@ import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
 import { website } from './helpers.js';
 
+test('website settings prefill the four fields and preserve edits during lookup', async () => {
+  const fields = Object.fromEntries(Object.entries({
+    url: 'https://example.com/', audience: '', brandVoice: 'Existing voice', imageStyle: '', approvedLinks: '',
+  }).map(([name, value]) => [name, { name, value, validity: { valid: true } }]));
+  const status = {};
+  const form = { isConnected: true, elements: { namedItem: name => fields[name] }, querySelector: () => status };
+  fields.audience.closest = selector => selector === '#site-form' ? form : null;
+  const app = { innerHTML: '' };
+  const modal = { open: false, showModal() { this.open = true; }, querySelector: () => form };
+  const events = {};
+  const document = { querySelector: selector => selector === '#app' ? app : modal, addEventListener: (name, handler) => { events[name] = handler; } };
+  let finishLookup;
+  const lookup = new Promise(resolve => { finishLookup = resolve; });
+  const script = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  await runInNewContext(`(async () => { ${script}\nsiteDialog('site-test'); })()`, {
+    document, Intl, console, setInterval: () => 1, clearInterval() {},
+    fetch: async path => {
+      if (path === '/api/site-settings/suggestions') return lookup;
+      return { ok: true, json: async () => ({ user: { name: 'Test' }, sites: [
+        { ...website({ url: fields.url.value }), id: 'site-test', name: 'Example' },
+      ], articles: [], topics: [], jobs: [], provider: { ready: false, models: {} } }) };
+    },
+  });
+  fields.audience.value = 'My audience';
+  events.input({ target: fields.audience });
+  finishLookup({ ok: true, json: async () => ({ suggestions: {
+    audience: 'Suggested audience', brandVoice: 'Suggested voice', imageStyle: 'Technical diagrams',
+    approvedLinks: [{ url: 'https://example.com/services', title: 'Services', service: true }],
+  } }) });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fields.audience.value, 'My audience');
+  assert.equal(fields.brandVoice.value, 'Existing voice');
+  assert.equal(fields.imageStyle.value, 'Technical diagrams');
+  assert.equal(fields.approvedLinks.value, 'https://example.com/services | Services | service');
+  assert.match(status.textContent, /Suggestions|suggestions added/);
+});
+
+test('generation details shows the saved job error above the raw response', async () => {
+  const app = { innerHTML: '' };
+  const modal = { open: false, showModal() { this.open = true; } };
+  const events = {};
+  const document = { querySelector: selector => selector === '#app' ? app : modal, addEventListener: (name, handler) => { events[name] = handler; } };
+  const job = { id: 'job-test', status: 'failed', stage: 'research failed',
+    error: 'Website research selected a duplicate topic. The job stopped before writing.', providerError: null };
+  const script = await readFile(new URL('../public/app.js', import.meta.url), 'utf8');
+  await runInNewContext(`(async () => { ${script} })()`, {
+    document, Intl, console, setInterval: () => 1, clearInterval() {},
+    fetch: async path => ({ ok: true, json: async () => path === '/api/jobs/job-test' ? { job } : {
+      user: { name: 'Test' }, sites: [], articles: [], topics: [], jobs: [], provider: { ready: false, models: {} },
+    } }),
+  });
+  const button = { dataset: { action: 'job', id: job.id } };
+  await events.click({ target: { closest: () => button }, preventDefault() {} });
+  const summary = modal.innerHTML.split('<pre>')[0];
+  assert.match(summary, /Article generation failed/);
+  assert.ok(summary.includes(job.error));
+  assert.match(summary, /Stage · research failed/);
+  assert.match(modal.innerHTML, /Job response<\/h3><pre>/);
+});
+
 test('automation landing view renders setup, safely escapes site names, and opens mode controls', async () => {
   const site = { ...website(), id: 'site-test', name: '<script>test</script>', monthlyBudgetCents: 2500, automation: { enabled: true, mode: 'automatic', themes: [] } };
   const app = { innerHTML: '' }, modal = { open: false, showModal() { this.open = true; } };
@@ -23,6 +83,8 @@ test('automation landing view renders setup, safely escapes site names, and open
   assert.match(app.innerHTML, /Connected websites/);
   assert.match(app.innerHTML, /Content pipeline/);
   assert.match(app.innerHTML, /Website production/);
+  assert.match(app.innerHTML, /src="\/autoblog-logo\.png" alt="AutoBlog Studio"/);
+  assert.match(app.innerHTML, /Developed by <a[^>]+href="https:\/\/snapkodex\.com\/"/);
   assert.match(document.websitesHtml, /Generate article now/);
   assert.match(document.websitesHtml, /Queues one article per click/);
   assert.match(document.activityHtml, /Date &amp; time/);

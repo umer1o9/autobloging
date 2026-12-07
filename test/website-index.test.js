@@ -1,7 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { publicAddress, crawlUrl, fetchWebsite } from '../src/website-fetch.js';
-import { parsePage, retrieve } from '../src/website-index.js';
+import { parsePage, retrieve, suggestWebsiteSettings } from '../src/website-index.js';
+
+test('website settings use page positioning, brand color and same-origin editorial links', () => {
+  const result = suggestWebsiteSettings(`
+    <meta name="description" content="Software designed for infrastructure teams.">
+    <meta name="theme-color" content="#124456">
+    <h1>Platforms built for what’s next</h1>
+    <a href="/services/webhooks"><strong>Webhook integration</strong><small>Build reliable integrations</small></a>
+    <a href="#services">Services</a><section id="services"></section>
+    <a href="/about">About</a><a href="/blog">Engineering blog</a>
+    <a href="https://elsewhere.example/services">Other site</a><a href="/account">Account</a>
+  `, 'https://example.com/');
+  assert.equal(result.audience, 'infrastructure teams');
+  assert.match(result.brandVoice, /technical readers/);
+  assert.match(result.imageStyle, /#124456/);
+  assert.ok(result.approvedLinks.some(link => link.service && link.title === 'Webhook integration'));
+  assert.ok(result.approvedLinks.some(link => link.service && link.url === 'https://example.com/#services'));
+  assert.ok(result.approvedLinks.some(link => !link.service && link.url === 'https://example.com/blog'));
+  assert.ok(result.approvedLinks.every(link => new URL(link.url).origin === 'https://example.com' && !link.url.endsWith('/account')));
+});
 
 test('crawler rejects local/reserved IPv4, IPv6 and mapped addresses before requesting a page', async () => {
   for (const address of ['127.0.0.1','10.1.2.3','169.254.169.254','192.168.1.1','172.16.2.3','0.0.0.0','224.0.0.1','::1','fc00::1','fe80::1','::ffff:127.0.0.1','2001:db8::1']) {

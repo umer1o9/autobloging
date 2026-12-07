@@ -3,6 +3,8 @@ import { normalizeArticle, validateArticle, httpUrl, emptyArticle, renderArticle
 import { WebsiteKnowledge } from './website-knowledge.js';
 import { timedOperation } from './timing.js';
 import { SocialPublishing } from './social.js';
+import { crawlUrl } from './website-fetch.js';
+import { suggestWebsiteSettings } from './website-index.js';
 
 export class AppError extends Error { constructor(status, message) { super(message); this.status = status; } }
 export const hash = value => createHash('sha256').update(value).digest('hex');
@@ -36,7 +38,8 @@ export class Domain {
         monthlyVolume: int(input.monthlyVolume, 1, 10000, 'Monthly article target'), reviewCapacity: int(input.reviewCapacity, 1, 1000, 'Review capacity'),
         monthlyBudgetCents: money(input.monthlyBudget, 'Monthly budget'), jobBudgetCents: money(input.jobBudget, 'Job allowance'),
         brandVoice: String(input.brandVoice || '').slice(0, 3000), audience: String(input.audience || '').slice(0, 2000),
-        approvedLinks, publicationPaused: input.publicationPaused === true, generationPaused: input.generationPaused === true,
+        approvedLinks, editorialReviewed: input.editorialReviewed === true || previous.editorialReviewed === true,
+        publicationPaused: input.publicationPaused === true, generationPaused: input.generationPaused === true,
         imageGeneration: { provider: imageProvider, model: imageModel, quality: imageQuality, inlineImageCount, style: imageStyle, autoGenerate: imageProvider !== 'none' && (input.autoGenerateImages === undefined ? previous.imageGeneration?.autoGenerate === true : input.autoGenerateImages === true) },
         createdAt: previous.createdAt || now() };
       requireValue(site.jobBudgetCents <= site.monthlyBudgetCents, 'Job allowance cannot exceed the monthly budget.');
@@ -44,6 +47,17 @@ export class Domain {
       if (!id || previous.url !== url) await this.knowledge.queue(workspace, site);
       return this.safeSite(site);
     }, workspace));
+  }
+  async websiteSettingsSuggestions(value) {
+    const url = crawlUrl(value);
+    requireValue(url, 'Enter a public HTTP or HTTPS website URL.');
+    try {
+      const page = await this.knowledge.fetch(url, new URL(url).origin, { timeout: 7000, maxBytes: 1048576 });
+      if (page.status === 200 && /(?:text\/html|application\/xhtml\+xml)/i.test(page.type)) {
+        return suggestWebsiteSettings(page.body, page.url || url);
+      }
+    } catch { /* External errors can contain host and connection details. */ }
+    throw new AppError(422, 'Could not read the website. Check the public URL or fill in these fields manually.');
   }
   async syncWebsites(log) { return this.knowledge.runBatch(log); }
   async queueWebsiteSync(workspace, id) {
@@ -66,6 +80,7 @@ export class Domain {
     }, workspace);
   }
   async prepareAutomaticSite(workspace, site) {
+    if (site.editorialReviewed || (site.approvedLinks.length >= 3 && site.approvedLinks.some(link => link.service))) return site;
     const origin = new URL(site.url).origin;
     const candidates = [
       ...site.approvedLinks.map(link => ({ ...link, service: link.service || /\/(services?|solutions?|products?)(?:\/|$)/i.test(new URL(link.url).pathname) })),

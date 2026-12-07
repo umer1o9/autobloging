@@ -33,7 +33,7 @@ export async function fetchWebsite(value, origin, { resolve = lookup, timeout = 
     const records = await Promise.race([resolve(hostname, { all: true, verbatim: true }), new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('DNS lookup timed out.')), Math.max(1, until - Date.now())); timer.unref(); })]);
     if (!records.length || records.some(record => !publicAddress(record.address))) throw new Error('Website resolves to a private, local or reserved network.');
     const selected = records[0];
-    const response = await new Promise((accept, reject) => {
+    const response = await new Promise((resolveResponse, reject) => {
       const req = (target.protocol === 'https:' ? httpsRequest : httpRequest)(target, {
         method: 'GET', agent: false, headers: { 'User-Agent': `${CRAWLER_AGENT}/1.0`, Accept: accept, 'Accept-Encoding': 'identity' },
         lookup: (_host, options, callback) => options.all ? callback(null, [selected]) : callback(null, selected.address, selected.family)
@@ -41,7 +41,7 @@ export async function fetchWebsite(value, origin, { resolve = lookup, timeout = 
         let size = 0; const chunks = [];
         res.on('data', chunk => { size += chunk.length; if (size > maxBytes) req.destroy(new Error('Response exceeds the download limit.')); else chunks.push(chunk); });
         res.on('error', reject);
-        res.on('end', () => accept({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      res.on('end', () => resolveResponse({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
       });
       const timer = setTimeout(() => req.destroy(new Error('Website request timed out.')), Math.max(1, until - Date.now()));
       req.once('close', () => clearTimeout(timer)); req.once('error', reject); req.end();

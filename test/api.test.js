@@ -20,7 +20,15 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
     const routed = await fetch(origin + path);
     assert.equal(routed.status, 200);
     assert.match(routed.headers.get('content-type'), /text\/html/);
-    assert.match(await routed.text(), /<div id="app">/);
+    const html = await routed.text();
+    assert.match(html, /<div id="app">/);
+    assert.match(html, /rel="icon"[^>]+href="\/favicon\.png"/);
+  }
+  for (const path of ['/autoblog-logo.png', '/favicon.png']) {
+    const asset = await fetch(origin + path);
+    assert.equal(asset.status, 200);
+    assert.equal(asset.headers.get('content-type'), 'image/png');
+    assert.equal(Buffer.from(await asset.arrayBuffer()).readUInt32BE(0), 0x89504e47);
   }
   async function call(path, { method = 'GET', cookie, input, bearer, headers = {} } = {}) {
     const response = await fetch(origin + path, { method, headers: { 'content-type': 'application/json', 'x-autoblog-client': 'admin', ...(cookie ? { cookie } : {}), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...headers }, ...(input ? { body: JSON.stringify(input) } : {}) });
@@ -40,6 +48,21 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
   assert.ok(!JSON.stringify(first.body).includes('password'));
   const second = await call('/api/auth/register', { method: 'POST', input: { email: 'b@example.com', password: 'another-test-password', name: 'Workspace B' } });
   const site = (await call('/api/sites', { cookie: first.cookie, method: 'POST', input: website() })).body.site;
+  const setupLookup = '/api/site-settings/suggestions';
+  assert.equal((await call(setupLookup, { method: 'POST', input: { url: site.url } })).status, 401);
+  const previousFetcher = app.domain.knowledge.fetch;
+  app.domain.knowledge.fetch = async (url, origin) => {
+    assert.equal(url, 'https://example.com/');
+    assert.equal(origin, 'https://example.com');
+    return { status: 200, type: 'text/html', url,
+      body: '<meta name="audience" content="Product teams"><meta name="theme-color" content="#345678"><title>Example</title><a href="/services">Services</a>' };
+  };
+  const suggested = await call(setupLookup, { method: 'POST', cookie: first.cookie, input: { url: site.url } });
+  assert.equal(suggested.status, 200);
+  assert.equal(suggested.body.suggestions.audience, 'Product teams');
+  assert.match(suggested.body.suggestions.imageStyle, /#345678/);
+  assert.equal(suggested.body.suggestions.approvedLinks[0].url, 'https://example.com/services');
+  app.domain.knowledge.fetch = previousFetcher;
   const relayPath = `/api/sites/${site.id}/relay`;
   assert.equal((await call(relayPath)).status, 401);
   assert.equal((await call(relayPath, { cookie: second.cookie })).status, 404);
