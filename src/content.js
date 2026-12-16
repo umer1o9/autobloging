@@ -1,3 +1,5 @@
+import { isTaaweel } from './taaweel.js';
+
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const words = text => String(text ?? '').trim().split(/\s+/).filter(Boolean).length;
 export function httpUrl(value) {
@@ -38,10 +40,13 @@ export function validateArticle(article, site) {
   if (article.sections.flatMap(s => s.subsections).filter(s => s.heading && s.paragraphs.length).length < 2) errors.push('Add at least two complete subsections for deeper coverage.');
   if (article.sections.filter(s => s.heading.endsWith('?')).length < 2) errors.push('Use at least two question headings.');
   if (words(article.directAnswer) < 35 || words(article.directAnswer) > 90) errors.push('Direct answer must contain 35–90 words.');
-  if (article.metaDescription.length < 150 || article.metaDescription.length > 160) errors.push('Meta description must contain 150–160 characters.');
+  if (isTaaweel(site.url)) {
+    if (!article.metaDescription) errors.push('Write a unique, accurate description of what this article helps the reader do.');
+  } else if (article.metaDescription.length < 150 || article.metaDescription.length > 160) errors.push('Meta description must contain 150–160 characters.');
   if (article.faqs.length < 3 || article.faqs.length > 6 || article.faqs.some(f => !f.question || !f.answer)) errors.push('Add three to six complete FAQs.');
   if (new Set(article.references.filter(r => r.url && r.evidence && r.title).map(r => r.url)).size < 2) errors.push('Add at least two distinct source URLs with titles and supporting evidence notes.');
   if (article.references.some(r => !r.url || !r.evidence)) errors.push('Every source needs a safe URL and evidence note.');
+  if ([...citedReferenceNumbers(article)].some(number => !article.references[number - 1]?.url)) errors.push('Make every [ref:1] style citation point to a source in the References list.');
   if (article.internalLinks.length < 3 || article.internalLinks.length > 5) errors.push('Add three to five approved internal links.');
   if (article.internalLinks.some(l => !site.approvedLinks.some(a => a.url === l.url))) errors.push('Internal links must come from this website’s approved links.');
   if (!article.internalLinks.some(l => site.approvedLinks.some(a => a.url === l.url && a.service))) errors.push('Include at least one approved service link.');
@@ -60,6 +65,13 @@ export function validateArticle(article, site) {
   if (article.title.length > 65) warnings.push('Consider a title of 65 characters or fewer.');
   return { errors, warnings, bodyWords, score: Math.max(0, 100 - errors.length * 12 - warnings.length * 3), valid: !errors.length };
 }
+const citationPattern = /\[ref:(\d+)\]/g;
+export function citedReferenceNumbers(article) {
+  const blocks = article.sections.flatMap(section => [
+    ...section.paragraphs, ...section.bullets, ...section.subsections.flatMap(part => [...part.paragraphs, ...part.bullets])
+  ]);
+  return new Set(blocks.flatMap(block => [...block.matchAll(citationPattern)].map(match => Number(match[1]))));
+}
 export function renderArticle(a) {
   a = normalizeArticle(a);
   const e = escapeHtml;
@@ -69,7 +81,7 @@ export function renderArticle(a) {
   const resources = a.internalLinks.filter(link => httpUrl(link.url) && link.title.trim().length >= 3)
     .sort((left, right) => right.title.length - left.title.length);
   const linked = new Set();
-  const prose = value => {
+  const linkResources = value => {
     const matches = resources.map(link => link.title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
     if (!matches.length) return e(value);
     const pattern = new RegExp(`(?<![\\p{L}\\p{N}])(${matches.join('|')})(?![\\p{L}\\p{N}])`, 'giu');
@@ -83,11 +95,17 @@ export function renderArticle(a) {
     }
     return output + e(value.slice(offset));
   };
+  const prose = value => value.split(citationPattern).map((part, index) => {
+    if (index % 2 === 0) return linkResources(part);
+    const number = Number(part), reference = a.references[number - 1];
+    return reference?.url ? `<sup><a href="#article-reference-${number}" aria-label="${e(`Reference ${number}: ${reference.title}`)}">[${number}]</a></sup>` : e(`[ref:${part}]`);
+  }).join('');
+  const references = a.references.map((reference, index) => reference.url ? `<li id="article-reference-${index + 1}" value="${index + 1}"><a href="${e(reference.url)}" rel="noopener noreferrer">${e(reference.title)}</a></li>` : '').join('');
   const list = values => values.length ? `<ul>${values.map(value => `<li>${prose(value)}</li>`).join('')}</ul>` : '';
   const toc = a.sections.map(section => `<li><a href="#${e(id(section.heading))}">${e(section.heading)}</a>${section.subsections.length ? `<ol>${section.subsections.map(sub => `<li><a href="#${e(id(sub.heading))}">${e(sub.heading)}</a></li>`).join('')}</ol>` : ''}</li>`).join('');
   const summary = a.visualSummary.steps.length ? `<aside class="visual-summary"><div class="content-label">Visual summary</div><h2>${e(a.visualSummary.title)}</h2>${a.visualSummary.description ? `<p>${e(a.visualSummary.description)}</p>` : ''}<ol>${a.visualSummary.steps.map((step, index) => `<li><b>${index + 1}</b><div><strong>${e(step.title)}</strong><span>${e(step.description)}</span></div></li>`).join('')}</ol>${a.visualSummary.caption ? `<small>${e(a.visualSummary.caption)}</small>` : ''}</aside>` : '';
   const table = a.table.headers.length ? `${a.table.title ? `<h2 id="${e(id(a.table.title))}">${e(a.table.title)}</h2>` : ''}${a.table.intro ? `<p>${e(a.table.intro)}</p>` : ''}<div class="article-table-wrap"><table><thead><tr>${a.table.headers.map(h => `<th scope="col">${e(h)}</th>`).join('')}</tr></thead><tbody>${a.table.rows.map(r => `<tr>${r.map(c => `<td>${e(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
-  return `<article class="autoblog-article"><div class="article-category">${e(a.category)}</div><h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage, 'cover-image')}<aside class="quick-answer"><div class="content-label">Quick answer</div><p class="direct-answer">${e(a.directAnswer)}</p></aside>${summary}<nav class="article-toc" aria-label="Table of contents"><h2>In this article</h2><ol>${toc}</ol></nav>${a.sections.map((s, sectionIndex) => `<section><h2 id="${e(id(s.heading) || `section-${sectionIndex + 1}`)}">${e(s.heading)}</h2>${figure(s.image)}${s.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(s.bullets)}${s.subsections.map((sub, subIndex) => `<section class="article-subsection"><h3 id="${e(id(sub.heading) || `subsection-${sectionIndex + 1}-${subIndex + 1}`)}">${e(sub.heading)}</h3>${sub.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(sub.bullets)}</section>`).join('')}</section>`).join('')}${table}<section class="article-faqs"><h2>Frequently asked questions</h2>${a.faqs.map(f => `<details open><summary>${e(f.question)}</summary><p>${e(f.answer)}</p></details>`).join('')}</section><section class="related-resources"><h2>Related resources</h2><ul>${a.internalLinks.filter(l => httpUrl(l.url)).map(l => `<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('')}</ul></section><section class="article-references"><h2>References</h2><ol>${a.references.filter(r => httpUrl(r.url)).map(r => `<li><a href="${e(r.url)}" rel="noopener noreferrer">${e(r.title)}</a></li>`).join('')}</ol></section><aside class="author-profile"><h2>About ${e(a.authorBio.name)}</h2><p>${e(a.authorBio.bio)}</p></aside><aside class="article-cta"><h2>${e(a.callToAction.heading)}</h2><p>${e(a.callToAction.description)}</p><a href="${e(a.callToAction.url)}">${e(a.callToAction.label)}</a></aside></article>`;
+  return `<article class="autoblog-article"><div class="article-category">${e(a.category)}</div><h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage, 'cover-image')}<aside class="quick-answer"><div class="content-label">Quick answer</div><p class="direct-answer">${e(a.directAnswer)}</p></aside>${summary}<nav class="article-toc" aria-label="Table of contents"><h2>In this article</h2><ol>${toc}</ol></nav>${a.sections.map((s, sectionIndex) => `<section><h2 id="${e(id(s.heading) || `section-${sectionIndex + 1}`)}">${e(s.heading)}</h2>${figure(s.image)}${s.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(s.bullets)}${s.subsections.map((sub, subIndex) => `<section class="article-subsection"><h3 id="${e(id(sub.heading) || `subsection-${sectionIndex + 1}-${subIndex + 1}`)}">${e(sub.heading)}</h3>${sub.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(sub.bullets)}</section>`).join('')}</section>`).join('')}${table}<section class="article-faqs"><h2>Frequently asked questions</h2>${a.faqs.map(f => `<details open><summary>${e(f.question)}</summary><p>${e(f.answer)}</p></details>`).join('')}</section><section class="related-resources"><h2>Related resources</h2><ul>${a.internalLinks.filter(l => httpUrl(l.url)).map(l => `<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('')}</ul></section><section class="article-references"><h2>References</h2><ol>${references}</ol></section><aside class="author-profile"><h2>About ${e(a.authorBio.name)}</h2><p>${e(a.authorBio.bio)}</p></aside><aside class="article-cta"><h2>${e(a.callToAction.heading)}</h2><p>${e(a.callToAction.description)}</p><a href="${e(a.callToAction.url)}">${e(a.callToAction.label)}</a></aside></article>`;
 }
 export function emptyArticle(title = '') {
   return normalizeArticle({ title, slug: title.toLowerCase().replace(/[^a-z0-9]+/g, '-'), sections: [1, 2, 3, 4].map(() => ({ heading: '', paragraphs: [''], bullets: [] })), table: { headers: ['', ''], rows: [['', '']] }, faqs: [1, 2, 3].map(() => ({ question: '', answer: '' })), references: [1, 2].map(() => ({ title: '', url: '', evidence: '' })) });

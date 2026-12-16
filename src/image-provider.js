@@ -2,6 +2,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { resolve, join } from 'node:path';
+import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
+import sharp from 'sharp';
 
 export const IMAGE_MODELS = {
   gemini: [
@@ -28,6 +30,45 @@ export const IMAGE_MODELS = {
 const defaultMediaDir = fileURLToPath(new URL('../data/media/', import.meta.url));
 const cleanModel = value => String(value || '').trim().slice(0, 150);
 const safeError = (message, details = {}) => Object.assign(new Error(message), { safe: true, ...details });
+const interExtraBold = fileURLToPath(new URL('../assets/fonts/Inter-ExtraBold.ttf', import.meta.url));
+let coverFont;
+
+async function renderTaaweelCover(buffer, title) {
+  coverFont ||= GlobalFonts.registerFromPath(interExtraBold, 'AutoBlog Inter');
+  if (!coverFont) throw new Error('The bundled Inter ExtraBold font could not be loaded.');
+  const artwork = await sharp(buffer).rotate().resize(680, 680).flatten({ background: '#F1ECDD' }).png().toBuffer();
+  const canvas = createCanvas(1600, 900), context = canvas.getContext('2d');
+  const maxWidth = 670, tokens = title.trim().split(/\s+/);
+  const maxLines = title.length <= 100 ? 4 : 6;
+  let lines, lineHeight;
+  for (let size = 78; size >= 38; size -= 4) {
+    context.font = `800 ${size}px "AutoBlog Inter", sans-serif`;
+    lines = [''];
+    for (const token of tokens) {
+      const line = lines.at(-1), next = line ? `${line} ${token}` : token;
+      if (line && context.measureText(next).width > maxWidth) lines.push(token);
+      else lines[lines.length - 1] = next;
+    }
+    lineHeight = size * 1.14;
+    if (lines.length <= maxLines && lines.length * lineHeight <= 460) break;
+  }
+  const top = Math.round((900 - lines.length * lineHeight) / 2);
+  context.fillStyle = '#FAF8F3';
+  context.fillRect(0, 0, 1600, 900);
+  context.fillStyle = '#F1ECDD';
+  context.fillRect(826, 97, 706, 706);
+  context.drawImage(await loadImage(artwork), 839, 110);
+  context.fillStyle = '#4F8A1C';
+  context.fillRect(88, top - 27, 58, 5);
+  context.fillStyle = '#D6CDBA';
+  context.fillRect(88, 843, 1444, 1);
+  context.fillStyle = '#3A2E20';
+  context.textAlign = 'left';
+  context.textBaseline = 'middle';
+  lines.forEach((line, index) => context.fillText(line, 88, top + lineHeight * (index + 0.5), maxWidth));
+  return canvas.encode('webp', 90);
+}
+
 const errorDetails = async (response, provider, model) => {
   let data = {};
   try { data = JSON.parse(await response.text()); } catch { /* Provider bodies are not persisted verbatim. */ }
@@ -83,12 +124,20 @@ export function createImageProvider(env = process.env, request = fetch) {
   return {
     configured, defaults, models: IMAGE_MODELS,
     ready(provider) { return configured[provider] === true; },
-    async generate({ provider, model, prompt, quality = 'low', aspectRatio = '16:9' }) {
+    async generate({ provider, model, prompt, quality = 'low', aspectRatio = '16:9', taaweelCoverTitle }) {
       if (!['gemini', 'openai'].includes(provider) || !configured[provider]) throw safeError(`${provider === 'openai' ? 'OpenAI' : 'Gemini'} image generation is not configured.`);
       model = cleanModel(model || defaults[provider]);
       if (!/^[a-zA-Z0-9._:-]{3,150}$/.test(model)) throw safeError('Choose a valid image model ID.');
       if (!['low', 'medium', 'high'].includes(quality)) quality = 'low';
       const result = provider === 'gemini' ? await gemini(prompt, model, { quality, aspectRatio }) : await openai(prompt, model, { quality, aspectRatio });
+      if (taaweelCoverTitle) {
+        try {
+          result.buffer = await renderTaaweelCover(result.buffer, taaweelCoverTitle);
+          result.mime = 'image/webp';
+        } catch (cause) {
+          throw safeError('The artwork was generated, but AutoBlog Studio could not add the Taaweel cover title.', { cause });
+        }
+      }
       const extension = result.mime === 'image/jpeg' ? 'jpg' : result.mime.split('/')[1];
       await mkdir(mediaDir, { recursive: true });
       const filename = `${randomUUID()}.${extension}`;

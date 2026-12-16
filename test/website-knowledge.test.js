@@ -4,6 +4,7 @@ import { testDatabase } from './mysql-helper.js';
 import { Domain } from '../src/domain.js';
 import { website, validArticle } from './helpers.js';
 import { parsePage } from '../src/website-index.js';
+import { createProvider } from '../src/provider.js';
 
 const response = (url, body, status = 200, type = 'text/html') => ({ url, status, type, headers: {}, body: Buffer.from(body) });
 function fetcher(pages, calls = []) {
@@ -86,6 +87,71 @@ test('article research and writing receive only this website knowledge and recor
   assert.equal((await store.get('job','workspace-a',job.id)).status,'completed');
   assert.equal(contexts.length,2);for(const context of contexts)assert.match(context,/UniqueFirstPartyIntegration/);
   assert.equal((await store.get('job','workspace-a',job.id)).websiteKnowledge.runId,state.runId);
+});
+
+test('Taaweel discovers editorial topics from the sitemap and publishes only captured source URLs into the draft', async t => {
+  const { store } = await testDatabase(t);
+  const workspace = 'workspace-a', origin = 'https://taaweel.snapkodex.com';
+  const docs = `${origin}/docs/02-method`, verse = `${origin}/quran/al-fatihah/1`, external = 'https://example.org/primary';
+  const approvedLinks = [{ title: 'Explore', url: `${origin}/search`, service: true }, { title: 'Research method', url: docs }, { title: 'Research', url: `${origin}/research` }];
+  await store.createWorkspace(workspace, 'Taaweel test');
+  const article = validArticle({ internalLinks: approvedLinks, metaDescription: 'A short guide to checking the context around a verse.' });
+  article.callToAction.url = approvedLinks[0].url;
+  article.references = [{ title: 'Taaweel research method', url: docs, evidence: 'Describes the site’s method.' }, { title: 'Primary account', url: external, evidence: 'Independent evidence for context.' }];
+  article.sections[0].paragraphs[0] += ' [ref:1] [ref:2]';
+  const provider = createProvider({ ALLOW_PAID_GENERATION: 'true', GEMINI_API_KEY: 'test' }, async (_url, options) => {
+    const prompt = JSON.parse(options.body).contents[0].parts[0].text;
+    let text, groundingChunks = [];
+    if (prompt.includes('SELECTED_TOPIC_JSON')) {
+      assert.ok(prompt.includes(docs));
+      text = `SELECTED_TOPIC_JSON: ${JSON.stringify({ title: 'How do you document verse context?', query: 'document verse context', brief: 'A worked Taaweel example.', sourceUrls: [docs, 'https://example.org/fabricated'] })}`;
+    } else if (prompt.startsWith('Research')) {
+      assert.ok(prompt.includes('Taaweel method software integrations'));
+      text = 'Synthetic grounded memo.';
+      groundingChunks = [external, 'https://example.net/another'].map(uri => ({ web: { uri, title: uri } }));
+    } else {
+      assert.match(prompt, /first_party/);
+      assert.match(prompt, /descriptive slug/);
+      text = JSON.stringify(article);
+    }
+    return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text }] }, groundingMetadata: { groundingChunks } }] });
+  });
+  const domain = new Domain(store, provider);
+  const site = await domain.saveSite(workspace, website({ url: origin, approvedLinks }));
+  const sitemap = `${origin}/sitemaps/pages.xml`;
+  const calls = [];
+  domain.knowledge.wait = async () => {};
+  domain.knowledge.fetch = async (url, _origin, { allowed = () => true, maxBytes } = {}) => {
+    assert.equal(allowed(url), true);
+    calls.push(url);
+    if (url === `${origin}/robots.txt`) return response(url, 'User-agent: *\nAllow: /', 200, 'text/plain');
+    if (url === `${origin}/sitemap.xml`) return response(url, `<sitemapindex><sitemap><loc>${sitemap}</loc></sitemap></sitemapindex>`, 200, 'application/xml');
+    if (url === sitemap) {
+      assert.ok(maxBytes > 1_810_224);
+      return response(url, `<urlset><url><loc>${verse}</loc></url><url><loc>${docs}</loc></url></urlset>`, 200, 'application/xml');
+    }
+    return response(url, page(url === docs ? 'Taaweel method' : 'Verse context'));
+  };
+  store.workerActive = true;
+  await domain.syncWebsites(() => {});
+  assert.deepEqual((await domain.knowledge.view(workspace, site.id)).knowledge.sitemaps, [{ url: sitemap, entries: 2 }]);
+  assert.ok(calls.includes(docs) && !calls.includes(verse));
+  const lookedUp = await domain.knowledge.context(workspace, site.id, 'Verse context', { editorial: true, urls: [verse, 'https://example.org/unrelated'] });
+  assert.deepEqual(lookedUp.requestedUrls, [verse]);
+  assert.ok(calls.includes(verse) && !calls.includes('https://example.org/unrelated'));
+
+  const queued = await domain.createTopic(workspace, site.id, { title: 'Website discovery for Taaweel' });
+  await store.put('topic', workspace, site.id, { ...queued, autoDiscover: true });
+  const job = await domain.startGeneration(workspace, queued.id);
+  await domain.runJob(workspace, job.id);
+  const completed = await store.get('job', workspace, job.id);
+  assert.equal(completed.status, 'completed', completed.error);
+  assert.deepEqual(completed.research.selectedTopic.sourceUrls, [docs]);
+  assert.equal(completed.research.sources.find(source => source.url === docs).kind, 'first_party');
+  const saved = await store.get('topic', workspace, queued.id);
+  const detail = await domain.articleDetail(workspace, saved.articleId);
+  assert.match(detail.html, /href="#article-reference-1"/);
+  assert.match(detail.html, /id="article-reference-1" value="1"><a href="https:\/\/taaweel.snapkodex.com\/docs\/02-method"/);
 });
 
 test('migration 2 upgrades a version-1 schema without replacing website records and can run twice', async t => {

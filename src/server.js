@@ -41,6 +41,12 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
   const store = new Store(database);
   try { await store.prepareSchema({ migrate, migrationDatabase, onPhase: reportStartup }); } catch (error) { await store.close(); throw error; }
   const domain = new Domain(store, provider, imageProvider), throttle = new Map(), adminOrigins = allowedAdminOrigins(origin);
+  if (migrate && URL.parse(origin)?.hostname === 'autoblogging.snaprytr.com') {
+    try {
+      const { importTaaweel } = await import('./taaweel-import.js');
+      if (await importTaaweel(store, domain.knowledge)) console.log('[startup] Taaweel editorial profile imported and sync requested');
+    } catch (error) { console.error('[startup] Taaweel import failed', error.code || 'IMPORT_ERROR'); }
+  }
   const mcpEndpoint = createMcpEndpoint({ store, domain, origins: adminOrigins, config: mcpConfig });
   const imageOrigins = [...adminOrigins].join(' ');
   const send = (res, status, value, headers = {}) => { res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }); res.end(JSON.stringify(value)); };

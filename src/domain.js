@@ -1,6 +1,7 @@
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
-import { normalizeArticle, validateArticle, httpUrl, emptyArticle, renderArticle } from './content.js';
+import { normalizeArticle, validateArticle, httpUrl, emptyArticle, renderArticle, citedReferenceNumbers } from './content.js';
 import { WebsiteKnowledge } from './website-knowledge.js';
+import { isTaaweel } from './taaweel.js';
 import { timedOperation } from './timing.js';
 import { SocialPublishing } from './social.js';
 import { crawlUrl } from './website-fetch.js';
@@ -221,7 +222,7 @@ export class Domain {
     const content = normalizeArticle(article.content);
     return { ...article, content, validation: validateArticle(content, site), html: renderArticle(content) };
   }
-  imagePrompt(content, site, target, index, supplied = '') {
+  imagePrompt(content, site, target, index, supplied = '', taaweelCover = false) {
     const section = target === 'section' ? content.sections[index] : null;
     const subject = section ? `${content.title}: ${section.heading}` : content.title;
     const planned = supplied || section?.image?.prompt || (target === 'cover' ? content.coverImage?.prompt : '');
@@ -229,7 +230,9 @@ export class Domain {
       ? [section.heading, ...section.paragraphs.slice(0, 2), ...section.bullets.slice(0, 5)].join(' ')
       : [content.title, content.excerpt, content.directAnswer].join(' ');
     const visualSystem = site.imageGeneration?.style || 'Premium editorial technology illustration. Clean vector forms with subtle dimensional depth, an off-white or softly tinted background, deep charcoal or navy structure, one restrained accent color, generous whitespace, crisp edges, and high contrast.';
-    const role = target === 'cover'
+    const role = taaweelCover
+      ? 'Create square, text-free artwork for the illustration panel of a Taaweel article cover. Center the focal point with breathing room on every edge. Use warm paper #FAF8F3, parchment #F1ECDD, dark brown #3A2E20, muted brown #66573F, and leaf green #4F8A1C with restrained #6AA629 highlights. Use subtle paper grain and fine rules. AutoBlog Studio adds the headline in a separate column. The artwork must contain no title, lettering, or made-up Arabic.'
+      : target === 'cover'
       ? 'Create a landscape 16:9 cover image with one strong focal idea. It must remain clear as a small blog thumbnail. Use a concrete visual metaphor and leave calm negative space. Do not put the article title in the image.'
       : 'Create a landscape 3:2 explanatory visual for this section. Prefer a simple process diagram, decision map, comparison, checklist, or concrete conceptual illustration when that helps the reader. If labels are essential, use no more than five short labels and spell them exactly.';
     const request = String(planned || `Create an original editorial visual for: ${subject}`).slice(0, 3000);
@@ -250,8 +253,13 @@ export class Domain {
     const settings = site.imageGeneration || {};
     requireValue(['gemini', 'openai'].includes(settings.provider), 'Choose Gemini or OpenAI in Website settings before generating images.');
     requireValue(this.imageProvider.ready(settings.provider), `${settings.provider === 'openai' ? 'OpenAI' : 'Gemini'} image generation is not configured on this server.`, 503);
-    const prompt = this.imagePrompt(content, site, target, index, suppliedPrompt);
-    const generated = await this.imageProvider.generate({ provider: settings.provider, model: settings.model, quality: settings.quality, aspectRatio: target === 'cover' ? '16:9' : '3:2', prompt });
+    const taaweelCover = target === 'cover' && isTaaweel(site.url);
+    const prompt = this.imagePrompt(content, site, target, index, suppliedPrompt, taaweelCover);
+    const aspectRatio = taaweelCover ? '1:1' : target === 'cover' ? '16:9' : '3:2';
+    const generated = await this.imageProvider.generate({
+      provider: settings.provider, model: settings.model, quality: settings.quality, aspectRatio, prompt,
+      ...(taaweelCover && { taaweelCoverTitle: content.title })
+    });
     const planned = target === 'cover' ? content.coverImage : content.sections[index].image;
     const alt = planned?.alt || (target === 'cover' ? `Cover illustration for ${content.title}` : `Illustration for ${content.sections[index].heading}`);
     return { image: { url: generated.url, alt, caption: planned?.caption || '', prompt, provider: settings.provider, model: settings.model, generatedAt: now() }, usage: generated.usage };
@@ -351,8 +359,9 @@ export class Domain {
       requireValue(new Set(monthJobs.map(j => j.topicId)).size < site.monthlyVolume || monthJobs.some(j => j.topicId === topic.id), 'Monthly generation target reached.', 409);
       const pendingArticles = (await this.store.list('article', workspace, site.id)).filter(a => ['draft', 'rejected'].includes(a.status) && (site.automation?.mode !== 'automatic' || a.automationGenerated));
       requireValue(pendingArticles.length + (await this.store.list('job', workspace, site.id)).filter(j => ['queued', 'running'].includes(j.status)).length < site.reviewCapacity, 'Review queue is at capacity.', 409);
-      const previous = (await this.store.list('job', workspace, site.id)).find(j => j.topicId === topicId && j.research);
-      const job = { id: randomUUID(), siteId: site.id, topicId, status: 'queued', stage: 'queued', attempts: 0, createdAt: now(), reservedCents: site.jobBudgetCents, costStatus: 'unreconciled', research: previous?.research || null, usage: [], settings: { site: this.safeSite(site), models: this.provider.models, promptVersion: '3', schemaVersion: '1', maxWritingPasses: 3, maxJobAttempts: 3 } };
+      const previous = (await this.store.list('job', workspace, site.id)).find(j => j.topicId === topicId && j.research?.sources?.length >= 2 &&
+        (!isTaaweel(site.url) || Array.isArray(j.research.requiredWebsiteSources)));
+      const job = { id: randomUUID(), siteId: site.id, topicId, status: 'queued', stage: 'queued', attempts: 0, createdAt: now(), reservedCents: site.jobBudgetCents, costStatus: 'unreconciled', research: previous?.research || null, websiteKnowledge: previous?.websiteKnowledge || null, usage: [], settings: { site: this.safeSite(site), models: this.provider.models, promptVersion: '4', schemaVersion: '1', maxWritingPasses: 3, maxJobAttempts: 3 } };
       (await this.store.put('job', workspace, site.id, job)); (await this.store.put('topic', workspace, site.id, { ...topic, status: 'generating' }));
       (await this.store.audit(workspace, site.id, 'generation.queued', job.id)); return job;
     }, workspace));
@@ -387,8 +396,19 @@ export class Domain {
       if (!job) return;
       let topic = (await this.need('topic', workspace, job.topicId)); const site = { ...job.settings.site };
       const checkpoint = async patch => { Object.assign(job, patch); (await this.store.put('job', workspace, job.siteId, job)); };
-      const knowledge = job.websiteKnowledge || await this.knowledge.context(workspace, site.id, `${topic.title} ${topic.brief || ''} ${site.audience || ''}`);
-      site.knowledgeContext = knowledge.passages.map(passage => `URL: ${passage.url}\nTitle: ${passage.title}\nFetched: ${passage.fetchedAt}\n${passage.text}`).join('\n\n---\n\n');
+      const taaweel = isTaaweel(site.url);
+      const getKnowledge = (subject, audience = '') => this.knowledge.context(workspace, site.id, `${subject.title} ${subject.brief || ''} ${audience}`, {
+        editorial: taaweel,
+        urls: [...(subject.sourceUrls || []), ...(subject.brief?.match(/https?:\/\/[^\s<>"|]+/gi) || []).map(url => url.replace(/[.,);]+$/, ''))]
+      });
+      const knowledgeText = knowledge => knowledge.passages.map(passage => `URL: ${passage.url}\nTitle: ${passage.title}\nFetched: ${passage.fetchedAt}\n${passage.text}`).join('\n\n---\n\n');
+      const reuseKnowledge = job.websiteKnowledge && (!taaweel || job.research || job.websiteKnowledge.catalog);
+      const knowledge = reuseKnowledge ? job.websiteKnowledge : await getKnowledge(topic, taaweel && !topic.autoDiscover ? '' : site.audience || '');
+      site.knowledgeContext = knowledgeText(knowledge);
+      if (taaweel) {
+        site.websiteCatalog = knowledge.catalog || [];
+        site.lookupWebsiteKnowledge = subject => subject.id === topic.id ? knowledge : getKnowledge(subject);
+      }
       if (!job.websiteKnowledge && knowledge.passages.length) await checkpoint({ websiteKnowledge: knowledge });
       if (!job.research) {
         ensureTime(6 * 60000);
@@ -397,25 +417,25 @@ export class Domain {
           const topics = await this.store.list('topic', workspace, site.id);
           topic.existingTitles = [...new Set([...(topic.existingTitles || []), ...topics.filter(item => item.id !== topic.id).map(item => item.title)])];
         }
-        const research = await time('AI research', () => this.provider.research(topic, site, job.settings.models.research));
+        const { websiteKnowledge: researchedKnowledge, ...research } = await time('AI research', () => this.provider.research(topic, site, job.settings.models.research));
         const researchUsage = (research.usages?.length ? research.usages : [research.usage]).filter(Boolean);
-        (await checkpoint({ research, usage: [...job.usage, ...researchUsage.map((usage, index) => ({ stage: researchUsage.length > 1 ? `research ${index + 1}` : 'research', ...usage }))] }));
-        if (topic.autoDiscover) {
-          requireValue(research.selectedTopic, 'Website topic discovery returned an invalid topic. The job stopped before writing.');
-          const normalized = research.selectedTopic.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-          topic = await this.store.transaction(async () => {
-            const topics = await this.store.list('topic', workspace, site.id);
-            requireValue(!topics.some(item => item.id !== topic.id && item.normalized === normalized), 'Website research selected a duplicate topic. The job stopped before writing.');
-            const discovered = { ...topic, ...research.selectedTopic, normalized, discoveredAt: now() };
-            await this.store.put('topic', workspace, site.id, discovered);
-            await this.store.audit(workspace, site.id, 'topic.discovered', topic.id);
-            return discovered;
-          }, workspace);
-          const specific = await this.knowledge.context(workspace, site.id, `${topic.title} ${topic.brief || ''}`);
-          site.knowledgeContext = specific.passages.map(passage => `URL: ${passage.url}\nTitle: ${passage.title}\nFetched: ${passage.fetchedAt}\n${passage.text}`).join('\n\n---\n\n');
-          await checkpoint({ websiteKnowledge: specific });
-        }
+        await checkpoint({ research, ...(researchedKnowledge && { websiteKnowledge: researchedKnowledge }), usage: [...job.usage, ...researchUsage.map((usage, index) => ({ stage: researchUsage.length > 1 ? `research ${index + 1}` : 'research', ...usage }))] });
       }
+      if (topic.autoDiscover && !topic.discoveredAt) {
+        const selected = job.research.selectedTopic;
+        requireValue(selected, taaweel ? 'Topic discovery did not return a valid question and a source from Taaweel’s saved pages.' : 'Website topic discovery returned an invalid topic. The job stopped before writing.');
+        const normalized = selected.title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+        topic = await this.store.transaction(async () => {
+          const topics = await this.store.list('topic', workspace, site.id);
+          requireValue(!topics.some(item => item.id !== topic.id && item.normalized === normalized), 'Website research selected a duplicate topic. The job stopped before writing.');
+          const discovered = { ...topic, ...selected, normalized, discoveredAt: now() };
+          await this.store.put('topic', workspace, site.id, discovered);
+          await this.store.audit(workspace, site.id, 'topic.discovered', topic.id);
+          return discovered;
+        }, workspace);
+        if (!taaweel) await checkpoint({ websiteKnowledge: await getKnowledge(topic) });
+      }
+      if (job.websiteKnowledge) site.knowledgeContext = knowledgeText(job.websiteKnowledge);
       requireValue(job.research.sources.length >= 2, 'Research returned fewer than two usable sources. Revise the topic and retry.');
       let content = job.candidate, validation = job.validation;
       const maxWritingPasses = Math.max(1, Math.min(3, Number(job.settings.maxWritingPasses) || 3));
@@ -446,6 +466,16 @@ export class Domain {
         const sourceUrls = new Set(job.research.sources.map(s => s.url));
         validation = validateArticle(content, site);
         if (content.references.some(r => !sourceUrls.has(r.url))) validation.errors.push('Writer references must match captured research sources.');
+        if (taaweel) {
+          const numbers = citedReferenceNumbers(content);
+          const cited = content.references.filter((_, index) => numbers.has(index + 1));
+          const firstParty = new Set(job.research.sources.filter(source => source.kind === 'first_party').map(source => source.url));
+          const required = job.research.requiredWebsiteSources || [];
+          if (numbers.size === 0) validation.errors.push('Use [ref:1] style citations in the article body that match the References list.');
+          if (!cited.some(reference => sourceUrls.has(reference.url) && !firstParty.has(reference.url))) validation.errors.push('Cite an independent research source in the article body.');
+          if (required.length && !cited.some(reference => required.includes(reference.url))) validation.errors.push('Cite at least one of the requested Taaweel pages in the article body.');
+          if (!required.length && firstParty.size && !cited.some(reference => firstParty.has(reference.url))) validation.errors.push('Cite a relevant Taaweel source in the article body.');
+        }
         validation.valid = validation.errors.length === 0;
         (await checkpoint({ candidate: content, validation }));
         if (validation.valid) break;

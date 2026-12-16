@@ -31,6 +31,14 @@ test('image prompts use the website visual system and choose explanatory section
   assert.match(request.prompt, /Ink-and-paper diagrams/); assert.match(request.prompt, /small blog thumbnail/); assert.match(request.prompt, /generic robot heads/);
   assert.equal(generated.image.alt, 'Purpose-written cover description'); assert.equal(generated.image.caption, 'Editorial caption');
   assert.deepEqual(domain.imageSectionIndexes(content, 1), [1]);
+  const taaweel = { ...site, url: 'https://taaweel.snapkodex.com/' };
+  await domain.createImage(content, taaweel, 'cover', 0);
+  assert.equal(request.taaweelCoverTitle, content.title);
+  assert.equal(request.aspectRatio, '1:1');
+  assert.match(request.prompt, /square, text-free artwork/);
+  await domain.createImage(content, taaweel, 'section', 1);
+  assert.equal(request.taaweelCoverTitle, undefined);
+  assert.equal(request.aspectRatio, '3:2');
 });
 test('workspace isolation and website-specific delivery keys protect drafts and other sites', async t => {
   const { domain, site } = (await setup(t)); const article = (await draft(domain, site));
@@ -191,4 +199,25 @@ test('cron time-budget yield preserves the queue and resumes without consuming a
   assert.equal(yielded.attempts, 0); assert.equal(researchCalls, 0); assert.equal(yielded.error, null);
   await domain.runJob('workspace-a', job.id);
   assert.equal((await store.get('job','workspace-a',job.id)).status, 'completed'); assert.equal(researchCalls, 1);
+});
+
+test('Taaweel import checks origin, archives inventory, queues sync and preserves later edits', async t => {
+  const { importTaaweel } = await import('../src/taaweel-import.js');
+  const { store, domain, site } = await setup(t);
+  const id = 'ace51f3f-55a2-4323-ae4c-249f425c56f8';
+  const save = value => store.put('site', 'workspace-a', id, { ...value, id });
+  await save(site);
+  assert.equal(await importTaaweel(store, domain.knowledge), false);
+  await save({ ...site, url: 'https://taaweel.snapkodex.com' });
+  assert.equal(await importTaaweel(store, domain.knowledge), true);
+  const result = await store.get('site', 'workspace-a', id);
+  assert.equal(result.approvedLinks.length, 20);
+  assert.equal(result.monthlyBudgetCents, site.monthlyBudgetCents);
+  assert.equal((await store.getKnowledge('workspace-a', id)).status, 'queued');
+  const { gunzipSync } = await import('node:zlib');
+  const [archive] = await store.query('SELECT inventory_gzip FROM editorial_imports WHERE site_id=?', [id]);
+  assert.equal(gunzipSync(archive.inventory_gzip).toString().trim().split('\n').length, 16658);
+  await save({ ...result, audience: 'Edited' });
+  assert.equal(await importTaaweel(store, domain.knowledge), false);
+  assert.equal((await store.get('site', 'workspace-a', id)).audience, 'Edited');
 });

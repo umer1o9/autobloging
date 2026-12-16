@@ -198,11 +198,12 @@ function knowledgePanel(site) {
 }
 async function knowledgeDialog(id) {
   const { knowledge: k, pages } = await api(`/api/sites/${id}/knowledge`);
-  openDialog('Website knowledge · ' + siteName(id), `<p>${badge(k.status)} · ${k.indexedPages || 0} indexed pages · ${k.pageCount || 0} saved in current run · ${k.pending || 0} URLs pending</p><p class="help">${e(k.indexType || '')}. The latest completed/partial snapshot is used by the AI; an in-progress resync keeps the previous snapshot available. It supplements independent research.</p>${k.error || k.warning ? `<div class="notice warning">${e(k.error || k.warning)}</div>` : ''}<div class="actions">${btn('knowledge', 'Refresh status', id)}${btn('knowledge-sync', 'Resync website', id)}${pages.length ? btn('knowledge-download', 'Download all Markdown', id) : ''}</div><div class="knowledge-search"><label for="knowledge-query">Find relevant website passages</label><input id="knowledge-query" maxlength="500" placeholder="e.g. services, target audience, software integrations">${btn('knowledge-search', 'Search saved content', id)}<div id="knowledge-search-results" aria-live="polite"></div></div><div class="table-wrap"><table><thead><tr><th>Saved page</th><th>Details</th><th></th></tr></thead><tbody>${pages.map(page => `<tr><td><strong>${e(page.title || page.url)}</strong><p class="help">${e(page.url)}</p></td><td>${page.headings.length} headings · ${page.textLength} characters<p class="help">${e(new Date(page.fetchedAt).toLocaleString())}</p></td><td><button data-action="knowledge-document" data-id="${e(id)}" data-url="${e(page.url)}">View Markdown</button></td></tr>`).join('') || '<tr><td colspan="3">No saved pages yet. Queue a resync and check again after the worker runs.</td></tr>'}</tbody></table></div>${k.errors?.length ? `<details><summary>Skipped or failed URLs (${k.errors.length} recent)</summary><ul>${k.errors.map(item => `<li><strong>${e(item.url)}</strong><br>${e(item.error)}</li>`).join('')}</ul></details>` : ''}<div class="dialog-foot">${btn('close', 'Close')}</div>`, true);
+  const sitemapDetails = k.sitemaps?.length ? `<details><summary>${k.sitemaps.reduce((total, map) => total + map.entries, 0).toLocaleString()} sitemap URL entries</summary><ul>${k.sitemaps.map(map => `<li>${e(new URL(map.url).pathname)} · ${map.entries.toLocaleString()} entries</li>`).join('')}</ul></details>` : '';
+  openDialog('Website knowledge · ' + siteName(id), `<p>${badge(k.status)} · ${k.indexedPages || 0} indexed pages · ${k.pageCount || 0} saved in current run · ${k.pending || 0} URLs pending</p><p class="help">${e(k.indexType || '')}. The latest completed/partial snapshot is used by the AI; an in-progress resync keeps the previous snapshot available. Taaweel articles can cite relevant saved pages alongside independent sources.</p>${sitemapDetails}${k.error || k.warning ? `<div class="notice warning">${e(k.error || k.warning)}</div>` : ''}<div class="actions">${btn('knowledge', 'Refresh status', id)}${btn('knowledge-sync', 'Resync website', id)}${pages.length ? btn('knowledge-download', 'Download all Markdown', id) : ''}</div><div class="knowledge-search"><label for="knowledge-query">Find relevant website passages</label><input id="knowledge-query" maxlength="500" placeholder="e.g. services, target audience, software integrations">${btn('knowledge-search', 'Search saved content', id)}<div id="knowledge-search-results" aria-live="polite"></div></div><div class="table-wrap"><table><thead><tr><th>Saved page</th><th>Details</th><th></th></tr></thead><tbody>${pages.map(page => `<tr><td><strong>${e(page.title || page.url)}</strong><p class="help">${e(page.url)}</p></td><td>${page.headings.length} headings · ${page.textLength} characters<p class="help">${e(new Date(page.fetchedAt).toLocaleString())}</p></td><td><button data-action="knowledge-document" data-id="${e(id)}" data-url="${e(page.url)}">View Markdown</button></td></tr>`).join('') || '<tr><td colspan="3">No saved pages yet. Queue a resync and check again after the worker runs.</td></tr>'}</tbody></table></div>${k.errors?.length ? `<details><summary>Skipped or failed URLs (${k.errors.length} recent)</summary><ul>${k.errors.map(item => `<li><strong>${e(item.url)}</strong><br>${e(item.error)}</li>`).join('')}</ul></details>` : ''}<div class="dialog-foot">${btn('close', 'Close')}</div>`, true);
 }
 const socialLabels = { facebook: 'Facebook Page', instagram: 'Instagram professional account', linkedin: 'LinkedIn', reddit: 'Reddit subreddit', tiktok: 'TikTok (manual posting)', youtube: 'YouTube channel' };
-function relayOptions(selected, accounts) {
-  return '<option value="">No account selected</option>' + accounts.map(account =>
+function relayOptions(selected, accounts, platform) {
+  return `<option value="">${platform === 'facebook' ? 'Choose a Facebook Page' : 'Choose a LinkedIn account'}</option>` + accounts.map(account =>
     `<option value="${e(account.id)}" ${selected === account.id ? 'selected' : ''}>${e(account.label)}</option>`).join('');
 }
 const relayViewKey = siteId => data.user.workspace + ':' + siteId;
@@ -220,6 +221,7 @@ async function loadRelayPublishing(siteId, keepForm = false) {
   const history = document.getElementById('relay-history');
   if (keepForm && history && !state.error) history.innerHTML = relayHistory(state.result.posts);
   else render();
+  if (!state.error && state.result.relayConfigured && !state.accounts && !state.accountsRequest) await refreshRelayAccounts(siteId, state);
 }
 
 function relayHistory(posts) {
@@ -240,19 +242,50 @@ function relayConnection(siteId, configured) {
     <p id="relay-connection-status" class="help" aria-live="polite">${e(relayView.connectionStatus || '')}</p>`;
 }
 
-function showRelayAccounts(form, accounts) {
-  relayView.accounts = accounts;
+function relayAccountOptions(platform, selected, available, savedLabel) {
+  const accounts = available?.filter(account => account.provider === platform) || [];
+  if (selected && !accounts.some(account => account.id === selected)) {
+    accounts.push({ id: selected, label: savedLabel + (available ? ' (unavailable)' : '') });
+  }
+  return relayOptions(selected, accounts, platform);
+}
+
+function showRelayAccounts(state, accounts) {
+  state.accounts = accounts;
+  const form = document.getElementById('relay-form');
+  if (relayView !== state || !form?.isConnected) return;
   for (const platform of ['facebook', 'linkedin']) {
     const select = form.elements.namedItem('relay-' + platform);
-    const selected = select.value;
-    const options = accounts.filter(account => account.provider === platform);
-    if (selected && !options.some(account => account.id === selected)) {
-      options.push({ id: selected, label: select.selectedOptions[0].textContent + ' (unavailable)' });
-    }
-    select.innerHTML = relayOptions(selected, options);
+    const label = select.selectedOptions[0]?.textContent.replace(/ \(unavailable\)$/, '') || select.value;
+    select.innerHTML = relayAccountOptions(platform, select.value, accounts, label);
   }
-  relayView.connectionStatus = accounts.length ? `${accounts.length} supported Relay accounts available.` : 'Add a Facebook Page or LinkedIn profile in Relay.';
-  document.getElementById('relay-connection-status').textContent = relayView.connectionStatus;
+}
+
+function relayConnectionStatus(state, message) {
+  state.connectionStatus = message;
+  const status = document.getElementById('relay-connection-status');
+  if (relayView === state && status) status.textContent = message;
+}
+
+function applyRelayAccounts(state, accounts) {
+  const facebook = accounts.filter(account => account.provider === 'facebook').length;
+  const linkedin = accounts.filter(account => account.provider === 'linkedin').length;
+  showRelayAccounts(state, accounts);
+  relayConnectionStatus(state, accounts.length ? `${facebook} Facebook ${facebook === 1 ? 'Page' : 'Pages'} · ${linkedin} LinkedIn ${linkedin === 1 ? 'account' : 'accounts'}` : 'Connect a Facebook Page or LinkedIn account in Relay, then check again.');
+}
+
+async function refreshRelayAccounts(siteId, state) {
+  const request = {};
+  state.accountsRequest = request;
+  relayConnectionStatus(state, 'Loading Relay accounts…');
+  try {
+    const { accounts } = await api(`/api/sites/${siteId}/relay/accounts`);
+    if (state.accountsRequest === request) applyRelayAccounts(state, accounts);
+  } catch (error) {
+    if (state.accountsRequest === request) relayConnectionStatus(state, `Could not load Relay accounts. ${error.message}`);
+  } finally {
+    if (state.accountsRequest === request) state.accountsRequest = null;
+  }
 }
 
 function relayPublishing() {
@@ -271,10 +304,8 @@ function relayPublishing() {
   const { settings, relayConfigured, posts } = relayView.result;
   const accountFields = ['facebook', 'linkedin'].map(platform => {
     const target = settings.relayTargets[platform];
-    const accounts = relayView.accounts?.filter(account => account.provider === platform) || [];
-    if (target && !accounts.some(account => account.id === target.id)) accounts.push(target);
     return `<div><label for="relay-${platform}">${socialLabels[platform]}</label>
-      <select id="relay-${platform}" name="relay-${platform}">${relayOptions(target?.id, accounts)}</select></div>`;
+      <select id="relay-${platform}" name="relay-${platform}">${relayAccountOptions(platform, target?.id, relayView.accounts, target?.label)}</select></div>`;
   }).join('');
   return intro + `<div class="relay-layout">
     <section class="panel"><div class="panel-head"><h2>Destinations · ${e(site.name)}</h2></div><div class="panel-body">
@@ -544,17 +575,17 @@ function siteDialog(id) {
 }
 function topicDialog() {
   if (!data.sites.length) return siteDialog();
-  openDialog('Add a topic', `<form id="topic-form"><label for="topic-site">Website</label><select name="siteId" id="topic-site">${data.sites.map(s => `<option value="${s.id}" ${s.id === selectedSite ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select>${field('Question or article title', 'title', '', 'text', 'required minlength="5" maxlength="200" placeholder="What does your audience want to know?"')}${area('Brief', 'brief', '', 'Describe the audience’s problem, useful angles, and any exclusions.')}<div class="form-grid"><div>${field('Content group', 'group', 'General')}</div><div><label for="priority">Priority</label><select id="priority" name="priority"><option value="1">High</option><option value="2" selected>Normal</option><option value="3">Low</option></select></div></div><div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Add to queue</button></div></form>`);
+  openDialog('Add a topic', `<form id="topic-form"><label for="topic-site">Website</label><select name="siteId" id="topic-site">${data.sites.map(s => `<option value="${s.id}" ${s.id === selectedSite ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select>${field('Question or article title', 'title', '', 'text', 'required minlength="5" maxlength="200" placeholder="What does your audience want to know?"')}${area('Brief', 'brief', '', 'Describe the reader’s question and what the article should add. For Taaweel, paste links to specific pages you want researched.')}<div class="form-grid"><div>${field('Content group', 'group', 'General')}</div><div><label for="priority">Priority</label><select id="priority" name="priority"><option value="1">High</option><option value="2" selected>Normal</option><option value="3">Low</option></select></div></div><div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Add to queue</button></div></form>`);
 }
 async function articleDialog(id) {
   const { article } = await api(`/api/articles/${id}`); editingArticle = article;
   const report = article.validation, published = article.status === 'published';
-  openDialog('Article review', `<p class="subtext">${e(siteName(article.siteId))} · Revision ${article.revision} · ${badge(article.status)}</p><div class="validation"><strong>${report.valid ? '✓ Structural checks pass' : `${report.errors.length} checks need attention`} · ${report.bodyWords} body words · ${report.score}/100 structure score</strong>${report.errors.length ? `<ul>${report.errors.map(x => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${report.warnings.map(w => `<p>${e(w)}</p>`).join('')}<span class="help">Formatting checks cannot verify factual accuracy. Review each source and its evidence before approval.</span></div>${article.rejectionReason ? `<div class="notice warning">${e(article.rejectionReason)}</div>` : ''}<div class="editor-layout"><div><label>Article editor</label><span class="help">Save to refresh the preview and checks. Saving changes clears approval and scheduling.</span>${articleEditor(article.content, published)}${published ? '' : btn('save-article', 'Save & validate', article.id, 'primary')}${article.research ? `<details><summary>Research memo and sources</summary><pre>${e(article.research.memo)}</pre><ul>${article.research.sources.map(s => `<li><a href="${e(s.url)}" target="_blank" rel="noopener noreferrer">${e(s.title)}</a></li>`).join('')}</ul></details>` : ''}</div><div><label>Reader preview · last saved revision</label><div class="preview">${article.html}</div></div></div><div class="dialog-foot">${btn('view-article', 'View full page', article.id, 'primary')}${['draft', 'rejected'].includes(article.status) ? btn('reject', 'Reject with reason', article.id) + btn('approve', 'Review & approve', article.id, 'primary') : ''}${['approved', 'scheduled'].includes(article.status) ? btn('reject', 'Return for changes', article.id) + btn('schedule', 'Schedule publication', article.id, 'primary') : ''}${published ? btn('unpublish', 'Unpublish', article.id, 'danger') : ''}${btn('close', 'Close')}</div>`, true);
+  openDialog('Article review', `<p class="subtext">${e(siteName(article.siteId))} · Revision ${article.revision} · ${badge(article.status)}</p><div class="validation"><strong>${report.valid ? '✓ Structural checks pass' : `${report.errors.length} checks need attention`} · ${report.bodyWords} body words · ${report.score}/100 structure score</strong>${report.errors.length ? `<ul>${report.errors.map(x => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${report.warnings.map(w => `<p>${e(w)}</p>`).join('')}<span class="help">Formatting checks cannot verify factual accuracy. Review each source and its evidence before approval.</span></div>${article.rejectionReason ? `<div class="notice warning">${e(article.rejectionReason)}</div>` : ''}<div class="editor-layout"><div><label>Article editor</label><span class="help">Save to refresh the preview and checks. Saving changes clears approval and scheduling.</span>${articleEditor(article.content, published)}${published ? '' : btn('save-article', 'Save & validate', article.id, 'primary')}${article.research ? `<details><summary>Research memo and sources</summary><pre>${e(article.research.memo)}</pre><ul>${article.research.sources.map(s => `<li><a href="${e(s.url)}" target="_blank" rel="noopener noreferrer">${e(s.title)}</a>${s.kind === 'first_party' ? ' · Taaweel source' : ''}</li>`).join('')}</ul></details>` : ''}</div><div><label>Reader preview · last saved revision</label><div class="preview">${article.html}</div></div></div><div class="dialog-foot">${btn('view-article', 'View full page', article.id, 'primary')}${['draft', 'rejected'].includes(article.status) ? btn('reject', 'Reject with reason', article.id) + btn('approve', 'Review & approve', article.id, 'primary') : ''}${['approved', 'scheduled'].includes(article.status) ? btn('reject', 'Return for changes', article.id) + btn('schedule', 'Schedule publication', article.id, 'primary') : ''}${published ? btn('unpublish', 'Unpublish', article.id, 'danger') : ''}${btn('close', 'Close')}</div>`, true);
 }
 function articleEditor(content, published) {
   const site = data.sites.find(s => s.id === editingArticle.siteId);
   const summary = content.visualSummary || { steps: [] }, author = content.authorBio || {}, cta = content.callToAction || {};
-  return `<form id="article-fields"><fieldset ${published ? 'disabled' : ''}>${field('Title', 'article-title', content.title)}${field('URL slug', 'article-slug', content.slug)}<div class="form-grid"><div>${field('Category', 'article-category', content.category)}</div><div>${field('Author attribution', 'article-author', content.author)}</div></div>${area('Quick answer', 'article-answer', content.directAnswer, 'Displayed in a highlighted answer block near the top of the article.')}<details open><summary>Cover image</summary>${imageFields(content.coverImage, 'cover', 'Cover image', 'cover', 0, published)}</details><details open><summary>Article sections and subsections</summary><div id="section-fields">${content.sections.map((s, i) => sectionFields(s, i, published)).join('')}</div>${published ? '' : btn('add-section', '+ Add section')}</details><details open><summary>Visual step summary</summary>${field('Summary title', 'visual-summary-title', summary.title)}${area('Summary description', 'visual-summary-description', summary.description)}${area('Steps (one per line: title | description)', 'visual-summary-steps', (summary.steps || []).map(step => `${step.title} | ${step.description}`).join('\n'))}${field('Summary caption', 'visual-summary-caption', summary.caption)}</details><details><summary>Search metadata</summary>${area('Excerpt', 'article-excerpt', content.excerpt)}${area('Meta description (150–160 characters)', 'article-description', content.metaDescription)}${field('Primary keyword', 'article-keyword', content.primaryKeyword)}${field('Search intent', 'article-intent', content.searchIntent)}${field('Tags, separated by commas', 'article-tags', content.tags.join(', '))}</details><details><summary>Comparison table</summary>${field('Table title', 'article-table-title', content.table.title)}${area('Table introduction', 'article-table-intro', content.table.intro)}${field('Column headings, separated by |', 'article-headers', content.table.headers.join(' | '))}${area('Table rows (one row per line, separate columns with |)', 'article-rows', content.table.rows.map(r => r.join(' | ')).join('\n'))}</details><details><summary>Frequently asked questions</summary><div id="faq-fields">${content.faqs.map((f, i) => faqFields(f, i)).join('')}</div>${published ? '' : btn('add-faq', '+ Add FAQ')}</details><details open><summary>Sources and evidence</summary><div id="source-fields">${content.references.map((r, i) => sourceFields(r, i)).join('')}</div>${published ? '' : btn('add-source', '+ Add source')}</details><details open><summary>Approved internal links</summary>${site.approvedLinks.length ? site.approvedLinks.map((l, i) => `<label><input type="checkbox" name="internal-link" value="${i}" ${content.internalLinks.some(x => x.url === l.url) ? 'checked' : ''}>${e(l.title)}${l.service ? ' · Service' : ''}<span class="help">${e(l.url)}</span></label>`).join('') : '<p class="help">Add approved links in Website settings first.</p>'}</details><details open><summary>Author profile</summary>${field('Profile name', 'author-bio-name', author.name)}${area('Author biography', 'author-bio-text', author.bio, 'Use verified or neutral information. Do not invent credentials or experience.')}</details><details open><summary>Closing call to action</summary>${field('CTA heading', 'cta-heading', cta.heading)}${area('CTA description', 'cta-description', cta.description)}${field('CTA button label', 'cta-label', cta.label)}${field('CTA approved URL', 'cta-url', cta.url, 'url', 'placeholder="https://…"')}</details></fieldset></form>`;
+  return `<form id="article-fields"><fieldset ${published ? 'disabled' : ''}>${field('Title', 'article-title', content.title)}${field('URL slug', 'article-slug', content.slug)}<div class="form-grid"><div>${field('Category', 'article-category', content.category)}</div><div>${field('Author attribution', 'article-author', content.author)}</div></div>${area('Quick answer', 'article-answer', content.directAnswer, 'Displayed in a highlighted answer block near the top of the article.')}<details open><summary>Cover image</summary>${imageFields(content.coverImage, 'cover', 'Cover image', 'cover', 0, published)}</details><details open><summary>Article sections and subsections</summary><div id="section-fields">${content.sections.map((s, i) => sectionFields(s, i, published)).join('')}</div>${published ? '' : btn('add-section', '+ Add section')}</details><details open><summary>Visual step summary</summary>${field('Summary title', 'visual-summary-title', summary.title)}${area('Summary description', 'visual-summary-description', summary.description)}${area('Steps (one per line: title | description)', 'visual-summary-steps', (summary.steps || []).map(step => `${step.title} | ${step.description}`).join('\n'))}${field('Summary caption', 'visual-summary-caption', summary.caption)}</details><details><summary>Search metadata</summary>${area('Excerpt', 'article-excerpt', content.excerpt)}${area(new URL(site.url).hostname === 'taaweel.snapkodex.com' ? 'Meta description' : 'Meta description (150–160 characters)', 'article-description', content.metaDescription)}${field('Primary keyword', 'article-keyword', content.primaryKeyword)}${field('Search intent', 'article-intent', content.searchIntent)}${field('Tags, separated by commas', 'article-tags', content.tags.join(', '))}</details><details><summary>Comparison table</summary>${field('Table title', 'article-table-title', content.table.title)}${area('Table introduction', 'article-table-intro', content.table.intro)}${field('Column headings, separated by |', 'article-headers', content.table.headers.join(' | '))}${area('Table rows (one row per line, separate columns with |)', 'article-rows', content.table.rows.map(r => r.join(' | ')).join('\n'))}</details><details><summary>Frequently asked questions</summary><div id="faq-fields">${content.faqs.map((f, i) => faqFields(f, i)).join('')}</div>${published ? '' : btn('add-faq', '+ Add FAQ')}</details><details open><summary>Sources and evidence</summary><div id="source-fields">${content.references.map((r, i) => sourceFields(r, i)).join('')}</div>${published ? '' : btn('add-source', '+ Add source')}</details><details open><summary>Approved internal links</summary>${site.approvedLinks.length ? site.approvedLinks.map((l, i) => `<label><input type="checkbox" name="internal-link" value="${i}" ${content.internalLinks.some(x => x.url === l.url) ? 'checked' : ''}>${e(l.title)}${l.service ? ' · Service' : ''}<span class="help">${e(l.url)}</span></label>`).join('') : '<p class="help">Add approved links in Website settings first.</p>'}</details><details open><summary>Author profile</summary>${field('Profile name', 'author-bio-name', author.name)}${area('Author biography', 'author-bio-text', author.bio, 'Use verified or neutral information. Do not invent credentials or experience.')}</details><details open><summary>Closing call to action</summary>${field('CTA heading', 'cta-heading', cta.heading)}${area('CTA description', 'cta-description', cta.description)}${field('CTA button label', 'cta-label', cta.label)}${field('CTA approved URL', 'cta-url', cta.url, 'url', 'placeholder="https://…"')}</details></fieldset></form>`;
 }
 function imageFields(image = {}, prefix, label, target, index, published) { return `${image.url ? `<img class="editor-image-preview" src="${e(image.url)}" alt="${e(image.alt)}">` : ''}${field(`${label} URL`, `${prefix}-image-url`, image.url, 'url', 'placeholder="https://…"')}${field('Alternative text', `${prefix}-image-alt`, image.alt)}${field('Caption (optional)', `${prefix}-image-caption`, image.caption)}${area('AI image prompt', `${prefix}-image-prompt`, image.prompt, 'Save the article before generating. Image generation is a paid provider call.')} ${published ? '' : `<button type="button" data-action="generate-image" data-id="${e(editingArticle.id)}" data-target="${target}" data-index="${index}" data-prompt-id="${prefix}-image-prompt">Generate this image</button>`}`; }
 function subsectionFields(sub = {}, sectionIndex, subIndex) { return `<div class="article-subsection">${field(`Subsection ${subIndex + 1} heading`, `section-${sectionIndex}-subsection-${subIndex}-heading`, sub.heading)}${area('Subsection paragraphs (separate with a blank line)', `section-${sectionIndex}-subsection-${subIndex}-paragraphs`, (sub.paragraphs || []).join('\n\n'))}${area('Subsection list items (one per line, optional)', `section-${sectionIndex}-subsection-${subIndex}-bullets`, (sub.bullets || []).join('\n'))}</div>`; }
@@ -686,11 +717,7 @@ document.addEventListener('click', async event => {
     }
     if (action === 'refresh-relay') return await loadRelayPublishing(id, true);
     if (action === 'relay-accounts') {
-      const form = document.getElementById('relay-form');
-      const { accounts } = await api(`/api/sites/${id}/relay/accounts`);
-      if (!form?.isConnected) return;
-      showRelayAccounts(form, accounts);
-      return;
+      return await refreshRelayAccounts(id, relayView);
     }
     if (action === 'relay-post' || action === 'relay-copy') {
       const post = relayView?.result?.posts.find(item => item.id === id);
@@ -744,7 +771,8 @@ document.addEventListener('submit', async event => {
         form.reset();
         relayView.result.relayConfigured = true;
         document.getElementById('relay-connection').innerHTML = relayConnection(form.dataset.id, true);
-        showRelayAccounts(document.getElementById('relay-form'), accounts);
+        relayView.accountsRequest = null;
+        applyRelayAccounts(relayView, accounts);
         toast('Relay key verified and saved.');
       }
       return;

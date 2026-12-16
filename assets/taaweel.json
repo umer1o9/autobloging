@@ -1,0 +1,107 @@
+{
+  "audience": "English-speaking Muslims who want to study the Qurʾān in context, including readers who use English or Urdu translations while learning to work with Arabic. Write for curious readers, Islamic studies and Arabic students, educators, and independent researchers who want to check what an āyah says, compare translations and tafsīr, trace how a root is used across the Qurʾān, or assess a claim seen online. Assume familiarity with basic Islamic terms but no specialist training. Give a clear answer first and include enough references and method detail for advanced readers and qualified scholars to evaluate it.",
+  "brandVoice": "Write in clear, respectful English. Sound like a careful research guide. Open with the reader’s question and a short answer proportionate to the evidence. Introduce terms such as tafsīr, taʾwīl, and uṣūl al-fiqh with a brief explanation. Keep Arabic, transliteration, and translation distinct. Use descriptive headings and show how a reader can reproduce the check.\n\nStart with the Arabic wording, a precise surah and āyah reference, and the surrounding passage. Compare relevant Qurʾānic usage, classical Arabic lexicons, and named tafsīr sources. Attribute each translation and scholarly view. For a substantive hadith claim, identify the collection, report reference, and grading. Use ṣaḥīḥ or ḥasan reports for claims that depend on hadith evidence. Verify every quotation, reference, and number against its source. Identify the limits of the evidence and label mainstream, minority, tentative, and unresolved readings where relevant.\n\nDescribe Taaweel as an AI-assisted Qurʾān research tool. Refer readers to a qualified scholar for rulings or personal religious guidance. Use calm, specific language and omit sensational miracle claims, sectarian labels, invented consensus, and exaggerated claims about what AI can establish. For numerical patterns, state the corpus, spelling, counting unit and rules, and relevant baseline. For scientific claims, use reliable sources to evaluate the proposed reading and explain what the comparison can establish.\n\nPrioritize tutorials for Explore, the Qurʾān reader, and Mizan, guides to reading a cited report, and carefully sourced claim checks. Search the existing Blog, Insights, and Research before choosing a topic. Link only to relevant approved pages and close with one action that helps the reader check or continue the study.",
+  "approvedLinks": [
+    {
+      "url": "https://taaweel.snapkodex.com/search",
+      "title": "Explore the Qurʾān",
+      "service": true
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/quran",
+      "title": "Qurʾān reader",
+      "service": true
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/mizan",
+      "title": "Mizan counting and comparison tools",
+      "service": true
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/research",
+      "title": "Published Qurʾān research",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/#method",
+      "title": "Taaweel’s research method",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/features",
+      "title": "Taaweel features",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/#sources",
+      "title": "Tafsīr and hadith sources",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/#pipeline",
+      "title": "Qurʾān research pipeline",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/docs",
+      "title": "Taaweel documentation",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/docs/02-method",
+      "title": "Research method explained",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/docs/07-guardrails",
+      "title": "Research guardrails",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/docs/34-mizan-counting-rules",
+      "title": "Mizan counting rules",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/numerical_analysis/compare.html",
+      "title": "Compare Qurʾānic words with Mizan",
+      "service": true
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/numerical_analysis/wordcounts",
+      "title": "Qurʾān word counts",
+      "service": true
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/insights",
+      "title": "Taaweel claim checks",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/concepts",
+      "title": "Qurʾānic concepts and entities",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/blog",
+      "title": "Taaweel Blog",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/forum",
+      "title": "Qurʾān research discussions",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/papers",
+      "title": "Taaweel research papers",
+      "service": false
+    },
+    {
+      "url": "https://taaweel.snapkodex.com/disclaimer",
+      "title": "Research disclaimer",
+      "service": false
+    }
+  ],
+  "style": "Match Taaweel’s light homepage. Use warm paper #FAF8F3 as the background, parchment #F1ECDD for panels, dark brown #3A2E20 for primary lines and text, and #66573F for secondary details. Use leaf green #4F8A1C as the main accent and #6AA629 sparingly for highlights. Add a faint paper grain, thin brown rules, and plenty of open space.\n\nFor the cover illustration, center one article-specific focal point in the square artwork and leave breathing room around it. Choose a diagram, a manuscript-inspired detail, or a visual comparison that helps explain the article. Keep the focal point readable at thumbnail size. For inline images, keep the same palette and use diagrams or comparisons that explain the section.\n\nKeep the generated artwork free of letters, Qurʾānic text, invented Arabic, and reconstructed logos. AutoBlog Studio adds the exact title to the cover separately. Use the supplied Taaweel mark only when adding it as a separate asset."
+}
