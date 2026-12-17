@@ -147,3 +147,60 @@ test('paused automated jobs do not occupy worker selection slots', async t => {
   assert.equal((await store.queuedJobs(2)).length, 0);
   assert.equal((await list('job'))[0].status, 'queued');
 });
+
+const schedule = { times: ['08:00','14:00','20:00'], recover: true };
+test('daily Karachi slots prepare early, publish at the due time once and respect pause', async t => {
+  const { domain, site, list, config } = await setup(t);
+  const save = daily => domain.configureAutomation('automation-test', site.id, { enabled: true, mode: 'automatic', daily });
+  await assert.rejects(save({ times: ['08:00','08:00','22:00'] }), /distinct/);
+  await save(schedule);
+  const tick = hour => new Date('2030-01-10T' + hour + ':00Z');
+  await domain.automate(tick('02:00'));
+  const first = (await list('job'))[0];
+  assert.equal(first.dailySlot, '2030-01-10T08:00');
+  await domain.runJob('automation-test', first.id);
+  await domain.automate(tick('02:59'));
+  assert.equal((await list('article'))[0].status, 'draft');
+  await Promise.all([domain.automate(tick('03:00')), domain.automate(tick('03:00'))]);
+  assert.equal((await domain.publishDue(tick('03:00'))).published, 1);
+  assert.equal((await domain.publishDue(tick('03:00'))).published, 0);
+  await config(false);
+  const count = (await list('job')).length;
+  await domain.automate(tick('09:00'));
+  assert.equal((await list('job')).length, count);
+});
+test('daily recovery replaces a failed topic once, then advances to the next slot', async t => {
+  const { domain, site, store, list } = await setup(t);
+  const updated = await domain.configureAutomation('automation-test', site.id, { enabled: true, mode: 'automatic', daily: schedule });
+  const day = updated.automation.daily.start.slice(0,10);
+  const tomorrow = new Date(Date.parse(day) + 86400000).toISOString().slice(0,10);
+  const tick = time => new Date(tomorrow + 'T' + time + ':00Z');
+  const fail = async (job,time) => store.put('job','automation-test',site.id,{...job,status:'failed',completedAt:tick(time).toISOString()});
+  await domain.automate(tick('03:00'));
+  const first = (await list('job'))[0];
+  await fail(first,'03:00');
+  await domain.automate(tick('03:15'));
+  assert.equal((await list('job')).length,1);
+  await domain.automate(tick('03:31'));
+  const second = (await list('job')).find(j => j.status === 'queued');
+  assert.equal(second.dailySlot,first.dailySlot);
+  assert.notEqual(second.topicId,first.topicId);
+  await fail(second,'03:32');
+  await domain.automate(tick('09:00'));
+  assert.equal((await list('job')).find(j => j.status === 'queued').dailySlot,tomorrow+'T14:00');
+});
+
+test('existing Taaweel automatic setup adopts the daily plan once and honors opting out', async t => {
+  const { store, domain, site } = await setup(t);
+  const id = 'ace51f3f-55a2-4323-ae4c-249f425c56f8';
+  const workspace = 'automation-test';
+  await store.put('site',workspace,id,{...site,id,url:'https://taaweel.snapkodex.com/',monthlyVolume:90,
+    automation:{enabled:true, mode:'automatic'}, generationPaused:true});
+  await domain.automate(new Date('2026-12-17T05:00Z'));
+  const saved = await store.get('site',workspace,id);
+  assert.deepEqual(saved.automation.daily,{...schedule,start:'2026-12-16T00:00'});
+  assert.equal((await store.list('job',workspace,id)).length,0);
+  await domain.configureAutomation(workspace,id,{enabled:true,mode:'automatic',daily:null});
+  await domain.automate();
+  assert.equal((await store.get('site',workspace,id)).automation.daily,null);
+});

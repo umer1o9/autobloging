@@ -1,3 +1,4 @@
+import { dailyPlan, localClock, dayOffset, defaultTimes } from './daily.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { normalizeArticle, validateArticle, httpUrl, emptyArticle, renderArticle, citedReferenceNumbers } from './content.js';
 import { WebsiteKnowledge } from './website-knowledge.js';
@@ -72,7 +73,22 @@ export class Domain {
       const themes = [...new Set((Array.isArray(input.themes) ? input.themes : []).map(t => String(t).trim()).filter(Boolean))];
       requireValue(themes.length <= 30 && themes.every(t => t.length >= 3 && t.length <= 120), 'Use up to 30 themes, each 3–120 characters.');
       const jobs = await this.store.list('job', workspace, id);
-      site.automation = { ...site.automation, enabled: input.enabled, mode: input.mode, themes,
+      let daily = site.automation?.daily || null;
+      if (input.daily !== undefined && input.enabled) {
+        if (input.daily === null) daily = null;
+        else {
+          const times = input.daily?.times;
+          requireValue(Array.isArray(times) && times.length === 3 && new Set(times).size === 3 &&
+            times.every(t => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)), 'Choose three distinct daily times.');
+          const sorted = [...times].sort();
+          const minutes = sorted.map(t => Number(t.slice(0, 2)) * 60 + Number(t.slice(3)));
+          requireValue(minutes.every((m, i) => (minutes[(i + 1) % 3] - m + 1440) % 1440 >= 60), 'Leave at least one hour between publication times.');
+          const same = site.automation?.enabled && daily?.times.join() === sorted.join();
+          daily = { times: sorted, recover: input.daily.recover === true,
+            start: same ? daily.start : localClock(site.timezone)(new Date()) };
+        }
+      }
+      site.automation = { ...site.automation, daily, enabled: input.enabled, mode: input.mode, themes,
         acknowledgedFailures: jobs.filter(j => j.status === 'failed').map(j => j.id),
         message: input.enabled ? 'Starting: checking website setup…' : 'Paused. Any paid call already running may finish.', updatedAt: now() };
       await this.store.put('site', workspace, id, site);
@@ -102,6 +118,14 @@ export class Domain {
         let site = await this.need('site', workspace, candidate.id), config = site.automation;
         if (!config?.enabled) return;
         let message, job, blocked, acknowledgedFailures = false;
+        let initialized = false;
+        if (config.daily === undefined && site.id === 'ace51f3f-55a2-4323-ae4c-249f425c56f8' &&
+            isTaaweel(site.url) && site.monthlyVolume === 90 && config.mode === 'automatic') {
+          const today = localClock(site.timezone)(at).slice(0, 10);
+          config.daily = { times: defaultTimes, recover: true, start: dayOffset(today, -1) + 'T00:00' };
+          await this.store.audit(workspace, site.id, 'automation.daily_enabled', site.id);
+          initialized = true;
+        }
         try {
           requireValue(!site.publicationPaused && !site.generationPaused, 'Website generation or publication is paused.', 409);
           if (config.mode === 'automatic') site = await this.prepareAutomaticSite(workspace, site);
@@ -113,12 +137,20 @@ export class Domain {
             await this.store.audit(workspace, site.id, 'generation.failures_acknowledged', site.id);
             acknowledgedFailures = true;
           }
-          // A failed paid job needs deliberate acknowledgement; never retry it in a loop.
-          requireValue(options.force || !failures.length, 'A job failed. Inspect Activity, fix the issue, then click Resume.', 409);
+          // Interval mode still waits for acknowledgement. Daily slots bound replacement work.
+          requireValue(config.daily || options.force || !failures.length, 'A job failed. Inspect Activity, fix the issue, then click Resume.', 409);
+          const plan = config.daily && dailyPlan(site, articles, jobs, at);
+          let slot = plan?.slot;
+          let scheduledDaily = false;
           // Only human-approved articles or drafts produced by this automation can advance.
           const ready = articles.filter(a => a.status === 'approved' ||
             (config.mode === 'automatic' && a.status === 'draft' && a.automationGenerated && a.revision === 1));
           for (const article of ready) {
+            if (plan) {
+              const key = article.dailySlot || slot;
+              if (!key || key > plan.current) continue;
+              if (articles.some(a => a.status === 'published' && at - Date.parse(a.publishedAt) < 3600000)) continue;
+            }
             const report = validateArticle(article.content, site);
             if (!report.valid || report.score < 85) continue;
             const automatic = article.status === 'draft';
@@ -129,14 +161,26 @@ export class Domain {
               article.approvalMethod = 'automated-checks';
             } else if (article.approvedRevision !== article.revision) continue;
             article.status = 'scheduled';
-            article.scheduledAt = new Date(at.getTime() + 1000 + articles.indexOf(article) * 1000).toISOString();
+            if (plan) {
+              scheduledDaily = true;
+              article.dailySlot ||= slot;
+              if (article.dailySlot === slot) slot = null;
+            }
+            article.scheduledAt = plan ? at.toISOString() : new Date(at.getTime() + 1000 + articles.indexOf(article) * 1000).toISOString();
             article.automationScheduled = true;
             await this.store.put('article', workspace, site.id, article);
             await this.store.audit(workspace, site.id, automatic ? 'article.automatically_scheduled' : 'article.auto_scheduled_after_review', article.id);
+            if (plan) break;
           }
           requireValue(this.provider?.ready, 'Add GEMINI_API_KEY and enable generation in .env, then restart the server.', 503);
           requireValue(options.force || !jobs.some(j => ['queued', 'running'].includes(j.status)), 'Research and writing are in progress.', 409);
-          requireValue(options.force || !config.nextRunAt || new Date(config.nextRunAt) <= at, `Next article: ${config.nextRunAt}`, 409);
+          if (plan && !options.force) {
+            requireValue(!scheduledDaily, 'Article ready for publication.', 409);
+            requireValue(slot, plan.next ? 'Next available slot · ' + plan.next.replace('T', ' ') + ' ' + site.timezone : 'Daily slots accounted for.', 409);
+            requireValue(!jobs.some(j => j.dailySlot && j.status === 'failed' && at - Date.parse(j.completedAt) < 30 * 60000),
+              'Waiting 30 minutes after a failed job. See Activity for details.', 409);
+          }
+          requireValue(plan || options.force || !config.nextRunAt || new Date(config.nextRunAt) <= at, `Next article: ${config.nextRunAt}`, 409);
           let topic = (await this.store.list('topic', workspace, site.id)).filter(t => t.status === 'queued' && !t.articleId)
             .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))[0];
           if (!topic) {
@@ -152,16 +196,17 @@ export class Domain {
           }
           job = await this.startGeneration(workspace, topic.id);
           job.automationGenerated = true;
+          if (slot) job.dailySlot = slot;
           await this.store.put('job', workspace, site.id, job);
-          // Spread the target across a 30-day interval. No catch-up burst after downtime.
-          config.nextRunAt = new Date(at.getTime() + 30 * 86400000 / site.monthlyVolume).toISOString();
+          // Daily pacing uses local calendar slots rather than elapsed time.
+          config.nextRunAt = plan ? null : new Date(at.getTime() + 30 * 86400000 / site.monthlyVolume).toISOString();
           message = 'Website analysis and Google research queued → topic selection → writing → checks → ' + (config.mode === 'automatic' ? 'automatic publication.' : 'your approval → automatic publication.');
         } catch (error) {
           if (!(error instanceof AppError)) throw error;
           message = error.message;
           blocked = error;
         }
-        if (job || acknowledgedFailures || config.message !== message) {
+        if (initialized || job || acknowledgedFailures || config.message !== message) {
           config.message = message; config.updatedAt = now();
           await this.store.put('site', workspace, site.id, site);
         }
@@ -328,6 +373,10 @@ export class Domain {
         const site = await this.need('site', workspace, article.siteId);
         const validation = validateArticle(article.content, site);
         if (site.publicationPaused || !(article.approvedRevision === article.revision || (site.automation?.enabled && site.automation.mode === 'automatic' && article.automaticRevision === article.revision)) || (article.automationScheduled && !site.automation?.enabled) || !validation.valid || validation.score < 85) return 0;
+        if (article.automationScheduled && article.dailySlot && site.automation?.daily) {
+          const others = await this.store.list('article', workspace, site.id);
+          if (others.some(a => a.status === 'published' && (a.dailySlot === article.dailySlot || at - Date.parse(a.publishedAt) < 3600000))) return 0;
+        }
         const published = { ...article, status: 'published', publishedAt: at.toISOString() };
         await this.store.put('article', workspace, article.siteId, published);
         await this.social.prepare(workspace, site, published, true);
@@ -491,7 +540,7 @@ export class Domain {
         const currentTopic = (await this.need('topic', workspace, topic.id));
         requireValue(!currentTopic.articleId, 'Topic already has an article.', 409);
         requireValue(!(await this.store.list('article', workspace, site.id)).some(a => a.content.slug === content.slug), 'Generated slug already exists.');
-        const article = { id: randomUUID(), topicId: topic.id, siteId: site.id, status: 'draft', revision: 1, approvedRevision: null, scheduledAt: null, createdAt: now(), automationGenerated: job.automationGenerated === true, content, research: job.research };
+        const article = { id: randomUUID(), topicId: topic.id, siteId: site.id, status: 'draft', revision: 1, approvedRevision: null, scheduledAt: null, createdAt: now(), automationGenerated: job.automationGenerated === true, ...(job.dailySlot && { dailySlot: job.dailySlot }), content, research: job.research };
         (await this.store.put('article', workspace, site.id, article));
         await this.social.prepare(workspace, await this.need('site', workspace, site.id), article);
         (await this.store.put('topic', workspace, site.id, { ...currentTopic, status: 'review', articleId: article.id }));
