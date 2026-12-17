@@ -131,7 +131,7 @@ export class Domain {
           if (config.mode === 'automatic') site = await this.prepareAutomaticSite(workspace, site);
           const articles = await this.store.list('article', workspace, site.id);
           const jobs = await this.store.list('job', workspace, site.id);
-          const failures = jobs.filter(job => job.status === 'failed' && !config.acknowledgedFailures?.includes(job.id));
+          const failures = jobs.filter(job => job.status === 'failed' && !job.rewriteId && !config.acknowledgedFailures?.includes(job.id));
           if (options.force && failures.length) {
             config.acknowledgedFailures = [...(config.acknowledgedFailures || []), ...failures.map(job => job.id)];
             await this.store.audit(workspace, site.id, 'generation.failures_acknowledged', site.id);
@@ -177,11 +177,10 @@ export class Domain {
           if (plan && !options.force) {
             requireValue(!scheduledDaily, 'Article ready for publication.', 409);
             requireValue(slot, plan.next ? 'Next available slot · ' + plan.next.replace('T', ' ') + ' ' + site.timezone : 'Daily slots accounted for.', 409);
-            requireValue(!jobs.some(j => j.dailySlot && j.status === 'failed' && at - Date.parse(j.completedAt) < 30 * 60000),
-              'Waiting 30 minutes after a failed job. See Activity for details.', 409);
           }
           requireValue(plan || options.force || !config.nextRunAt || new Date(config.nextRunAt) <= at, `Next article: ${config.nextRunAt}`, 409);
-          let topic = (await this.store.list('topic', workspace, site.id)).filter(t => t.status === 'queued' && !t.articleId)
+          const legacy = slot && jobs.find(j => j.dailySlot === slot && j.status === 'failed' && !j.rewriteId);
+          let topic = legacy ? await this.need('topic', workspace, legacy.topicId) : (await this.store.list('topic', workspace, site.id)).filter(t => t.status === 'queued' && !t.articleId)
             .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))[0];
           if (!topic) {
             const existing = await this.store.list('topic', workspace, site.id);
@@ -197,6 +196,11 @@ export class Domain {
           job = await this.startGeneration(workspace, topic.id);
           job.automationGenerated = true;
           if (slot) job.dailySlot = slot;
+          if (legacy) {
+            job.rewriteOf = legacy.id;
+            if (!topic.autoDiscover || topic.discoveredAt) job.fixedTitle = topic.title;
+            else job.research = null;
+          }
           await this.store.put('job', workspace, site.id, job);
           // Daily pacing uses local calendar slots rather than elapsed time.
           config.nextRunAt = plan ? null : new Date(at.getTime() + 30 * 86400000 / site.monthlyVolume).toISOString();
@@ -410,7 +414,7 @@ export class Domain {
       requireValue(pendingArticles.length + (await this.store.list('job', workspace, site.id)).filter(j => ['queued', 'running'].includes(j.status)).length < site.reviewCapacity, 'Review queue is at capacity.', 409);
       const previous = (await this.store.list('job', workspace, site.id)).find(j => j.topicId === topicId && j.research?.sources?.length >= 2 &&
         (!isTaaweel(site.url) || Array.isArray(j.research.requiredWebsiteSources)));
-      const job = { id: randomUUID(), siteId: site.id, topicId, status: 'queued', stage: 'queued', attempts: 0, createdAt: now(), reservedCents: site.jobBudgetCents, costStatus: 'unreconciled', research: previous?.research || null, websiteKnowledge: previous?.websiteKnowledge || null, usage: [], settings: { site: this.safeSite(site), models: this.provider.models, promptVersion: '4', schemaVersion: '1', maxWritingPasses: 3, maxJobAttempts: 3 } };
+      const job = { id: randomUUID(), siteId: site.id, topicId, status: 'queued', stage: 'queued', attempts: 0, createdAt: now(), reservedCents: site.jobBudgetCents, costStatus: 'unreconciled', research: previous?.research || null, websiteKnowledge: previous?.websiteKnowledge || null, usage: [], settings: { site: this.safeSite(site), models: this.provider.models, promptVersion: '4', schemaVersion: '1', maxWritingPasses: 3, maxJobAttempts: 2 } };
       (await this.store.put('job', workspace, site.id, job)); (await this.store.put('topic', workspace, site.id, { ...topic, status: 'generating' }));
       (await this.store.audit(workspace, site.id, 'generation.queued', job.id)); return job;
     }, workspace));
@@ -429,7 +433,7 @@ export class Domain {
       console.log(`[worker] ${now()} job=${id} before claiming job`);
       job = await this.store.transaction(async () => {
         const queued = await this.need('job', workspace, id);
-        if (queued.status !== 'queued') return null;
+        if (queued.status !== 'queued' || Date.parse(queued.retryAt) > Date.now()) return null;
         const currentSite = await this.need('site', workspace, queued.siteId);
         if (currentSite.generationPaused || (queued.automationGenerated && !currentSite.automation?.enabled)) return null;
         if (queued.automationGenerated) {
@@ -437,6 +441,7 @@ export class Domain {
           if (jobs.some(job => job.automationGenerated && job.status === 'running')) return null;
         }
         queued.status = 'running';
+        queued.retryAt = null;
         queued.attempts = (queued.attempts || 0) + 1;
         await this.store.put('job', workspace, queued.siteId, queued);
         return queued;
@@ -444,6 +449,10 @@ export class Domain {
       console.log(`[worker] ${now()} job=${id} after claiming job claimed=${!!job} elapsedMs=${Date.now() - claimStarted}`);
       if (!job) return;
       let topic = (await this.need('topic', workspace, job.topicId)); const site = { ...job.settings.site };
+      if (job.fixedTitle) {
+        topic = { ...topic, title: job.fixedTitle, fixedTitle: job.fixedTitle };
+        if (topic.discoveredAt) topic.autoDiscover = false;
+      }
       const checkpoint = async patch => { Object.assign(job, patch); (await this.store.put('job', workspace, job.siteId, job)); };
       const taaweel = isTaaweel(site.url);
       const getKnowledge = (subject, audience = '') => this.knowledge.context(workspace, site.id, `${subject.title} ${subject.brief || ''} ${audience}`, {
@@ -512,6 +521,7 @@ export class Domain {
         }
         await recordWritingCalls(result);
         content = normalizeArticle(result.article);
+        if (job.fixedTitle) content.title = job.fixedTitle;
         const sourceUrls = new Set(job.research.sources.map(s => s.url));
         validation = validateArticle(content, site);
         if (content.references.some(r => !sourceUrls.has(r.url))) validation.errors.push('Writer references must match captured research sources.');
@@ -544,39 +554,78 @@ export class Domain {
         (await this.store.put('article', workspace, site.id, article));
         await this.social.prepare(workspace, await this.need('site', workspace, site.id), article);
         (await this.store.put('topic', workspace, site.id, { ...currentTopic, status: 'review', articleId: article.id }));
-        (await checkpoint({ status: 'completed', stage: 'review', articleId: article.id, completedAt: now() }));
+        (await checkpoint({ status: 'completed', stage: 'review', error: null, providerError: null, articleId: article.id, completedAt: now() }));
         (await this.store.audit(workspace, site.id, 'generation.completed', id));
       }, workspace));
     } catch (error) {
       if (job) {
         (await this.store.transaction(async () => {
-          const currentSite = await this.need('site', workspace, job.siteId);
-          const automatic = job.automationGenerated && currentSite.automation?.enabled && currentSite.automation?.mode === 'automatic';
-          const retry = error.workerYield || (automatic && error.retryable && job.attempts < (job.settings.maxJobAttempts || 3));
           const safeMessage = error instanceof AppError || error.safe ? error.message : 'Generation failed. Check provider configuration and retry.';
           if (!error.callsRecorded) {
             job.usage = [...job.usage, ...(error.usages || []).map((usage, index) => ({ ...usage, stage: `${job.stage} call ${index + 1}` }))];
             job.providerDiagnostics = [...(job.providerDiagnostics || []), ...(error.diagnostics || []).map(diagnostic => ({ ...diagnostic, stage: job.stage }))];
           }
-          const retryDelay = Math.min(15 * 60000 * Math.max(1, 2 ** (job.attempts - 1)), 3600000);
-          const retryAt = retry && !error.workerYield ? new Date(Date.now() + retryDelay).toISOString() : null;
-          (await this.store.put('job', workspace, job.siteId, { ...job,
-            status: retry ? 'queued' : 'failed',
-            stage: error.workerYield ? 'waiting for next worker pass' : retry ? `waiting to retry ${job.stage}` : `${job.stage} failed`,
-            attempts: error.workerYield ? Math.max(0, job.attempts - 1) : job.attempts,
-            error: error.workerYield ? null : safeMessage, providerError: error.providerError || null, retryAt,
-            ...(retry ? {} : { completedAt: now() }) }));
-          const topic = (await this.need('topic', workspace, job.topicId));
-          (await this.store.put('topic', workspace, job.siteId, { ...topic, status: retry ? 'generating' : 'failed' }));
-          (await this.store.audit(workspace, job.siteId, retry ? 'generation.retry_queued' : 'generation.failed', id));
+          await this.recordFailure(workspace, job, safeMessage, error.providerError, error.workerYield);
         }, workspace));
       }
     } finally { this.running.delete(id); }
   }
+  // Called within the workspace transaction so a slot and topic never have two active owners.
+  async recordFailure(workspace, job, message, providerError = null, yielded = false) {
+    const site = await this.need('site', workspace, job.siteId);
+    const topic = await this.need('topic', workspace, job.topicId);
+    if (topic.articleId) {
+      await this.store.put('job', workspace, job.siteId, { ...job, status: 'failed', completedAt: now(),
+        error: 'Topic already has an article. No retry was queued.', rewriteBlocked: true });
+      return;
+    }
+    const automatic = job.automationGenerated && site.automation?.enabled && site.automation.mode === 'automatic';
+    const recover = automatic && !job.rewriteOf;
+    const retry = recover && !job.retryScheduledAt && !yielded;
+    const queued = yielded || retry;
+    const failedAt = now();
+    const title = job.fixedTitle || ((!topic.autoDiscover || topic.discoveredAt) ? topic.title : null);
+    const saved = { ...job, status: queued ? 'queued' : 'failed',
+      stage: yielded ? 'waiting for next worker pass' : retry ? 'waiting to retry in 10 minutes' : job.stage + ' failed',
+      attempts: yielded ? Math.max(0, job.attempts - 1) : job.attempts,
+      error: yielded ? null : message, providerError, retryAt: null };
+    if (retry) {
+      saved.retryScheduledAt = failedAt;
+      saved.retryAt = new Date(Date.parse(failedAt) + 600000).toISOString();
+      saved.firstFailure = { stage: job.stage, message, errors: job.validation?.errors || [] };
+      saved.fixedTitle = title;
+      // Reopen the last pass rather than immediately failing an exhausted validation loop.
+      if (job.writingPass && !job.validation?.valid) saved.writingPass = Math.max(0, job.writingPass - 1);
+      if (!title || !job.research?.sources || job.research.sources.length < 2) saved.research = null;
+    }
+    if (!queued) saved.completedAt = failedAt;
+    await this.store.put('topic', workspace, job.siteId, { ...topic, status: queued ? 'generating' : 'failed' });
+    if (recover && !queued) {
+      await this.store.put('job', workspace, job.siteId, saved);
+      try {
+        const fresh = await this.startGeneration(workspace, job.topicId);
+        Object.assign(fresh, { automationGenerated: true, dailySlot: job.dailySlot, rewriteOf: job.id,
+          fixedTitle: title, stage: title ? 'queued for fresh writing with same title' : 'queued for fresh discovery',
+          research: title && job.research?.sources?.length >= 2 ? job.research : null });
+        await this.store.put('job', workspace, job.siteId, fresh);
+        saved.rewriteId = fresh.id;
+        await this.store.audit(workspace, job.siteId, 'generation.rewrite_queued', fresh.id);
+      } catch (error) {
+        if (!(error instanceof AppError)) throw error;
+        saved.error += ' Fresh writing blocked. ' + error.message;
+        saved.rewriteBlocked = true;
+      }
+    }
+    await this.store.put('job', workspace, job.siteId, saved);
+    await this.store.audit(workspace, job.siteId, queued ? 'generation.retry_queued' : 'generation.failed', job.id);
+  }
   async recoverInterrupted() {
-    for (const { workspace, value: job } of (await this.store.all('job'))) if (job.status === 'running') {
-      (await this.store.put('job', workspace, job.siteId, { ...job, status: 'failed', error: 'Server restarted during a paid call. Check provider billing before retrying; completed research is retained.' }));
-      const topic = (await this.need('topic', workspace, job.topicId)); (await this.store.put('topic', workspace, job.siteId, { ...topic, status: 'failed' }));
+    for (const { workspace, value } of await this.store.all('job')) if (value.status === 'running') {
+      await this.store.transaction(async () => {
+        const job = await this.need('job', workspace, value.id);
+        if (job.status === 'running') await this.recordFailure(workspace, job,
+          'Server restarted during a paid call. Check provider billing. Completed research is retained.');
+      }, workspace);
     }
   }
 }

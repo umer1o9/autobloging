@@ -204,7 +204,7 @@ function automationDialog(id) {
     <div class="actions">${times.map((time,i) => `<div>${field('Slot ' + (i+1), 'slot' + i, time, 'time')}</div>`).join('')}</div>
     <p class="help">${e(site.timezone)} · Preparation begins up to one hour early. Publication waits for checks and any required approval.</p>
     <label><input type="checkbox" name="recover" ${config.daily?.recover !== false ? 'checked' : ''}> Recover missed slots automatically</label>
-    <p class="help">Includes the previous two days after activation. One replacement topic per failed slot, with at least 30 minutes before another job. Catch-up can exceed three posts today. Automatic posts stay at least one hour apart.</p></fieldset>
+    <p class="help">Includes the previous two days after activation. Fully automatic jobs retry after 10 minutes. A second failure queues one fresh draft with the same title, subject to budget. Catch-up can exceed three posts today. Automatic posts stay at least one hour apart.</p></fieldset>
     <p>Without daily scheduling, jobs start about every ${Math.round(30 * 24 / site.monthlyVolume * 10) / 10} hours. Both modes allow ${site.monthlyVolume} distinct generation topics per month, including failures. Reservation limit · ${usd(site.monthlyBudgetCents)}.</p><div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Save & start hands-off flow</button></div></form>`);
 }
 function websiteActions(site) {
@@ -430,6 +430,8 @@ function generationDetails(job) {
   const summary = message ? `<section class="error generation-error" aria-labelledby="generation-error-title">
     <h3 id="generation-error-title">${job.status === 'failed' ? 'Article generation failed' : 'Latest generation error'}</h3>
     <p>${e(message)}</p>${failureDetails(job)}
+    ${job.retryAt ? `<p>Retry due · ${e(new Date(job.retryAt).toLocaleString())}</p>` : ''}
+    ${job.rewriteId ? '<p>A fresh job was queued for this topic. See Activity for its progress.</p>' : ''}
     ${job.stage ? `<p>Stage · ${e(job.stage)}</p>` : ''}
   </section>` : '';
   return openDialog('Generation details', `${summary}<h3>Job response</h3><pre>${e(JSON.stringify(job, null, 2))}</pre>`, true);

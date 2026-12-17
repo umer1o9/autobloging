@@ -119,10 +119,10 @@ test('missing key, budget exhaustion, failed jobs and theme exhaustion do not tr
   await domain.automate(); await domain.automate();
   assert.equal((await list('job')).length, 1);
   assert.equal((await list('job'))[0].attempts, 1);
-  assert.match((await store.get('site', 'automation-test', site.id)).automation.message, /job failed/);
+  assert.equal((await list('job'))[0].status, 'queued');
   await assert.rejects(() => domain.configureAutomation('other', site.id, { enabled: true, mode: 'automatic', themes: [] }), /Not found/);
 });
-test('transient provider failures use bounded backoff and stop after three attempts', async t => {
+test('failed discovery retries once before one fresh job, then stops', async t => {
   const { domain, config, list, store } = await setup(t);
   domain.provider.research = async () => { throw Object.assign(new Error('Provider returned HTTP 429.'), { safe: true, retryable: true }); };
   await config(); await domain.automate(); const job = (await list('job'))[0];
@@ -133,11 +133,12 @@ test('transient provider failures use bounded backoff and stop after three attem
   assert.equal((await store.queuedJobs(2)).length, 0);
   waiting.retryAt = new Date(0).toISOString(); await store.put('job', 'automation-test', waiting.siteId, waiting);
   await domain.runJob('automation-test', job.id);
-  waiting = (await list('job'))[0]; waiting.retryAt = new Date(0).toISOString(); await store.put('job', 'automation-test', waiting.siteId, waiting);
-  await domain.runJob('automation-test', job.id);
-  const failed = (await list('job'))[0];
-  assert.equal(failed.status, 'failed'); assert.equal(failed.attempts, 3); assert.match(failed.stage, /failed/);
-  assert.equal(failed.retryAt, null);
+  const failed = await store.get('job','automation-test',job.id);
+  assert.equal(failed.status,'failed'); assert.equal(failed.attempts,2);
+  assert.ok(failed.rewriteId);
+  await domain.runJob('automation-test',failed.rewriteId);
+  assert.equal((await list('job')).length,2);
+  assert.ok((await list('job')).every(j => j.status === 'failed'));
 });
 test('paused automated jobs do not occupy worker selection slots', async t => {
   const { domain, config, list, store } = await setup(t);
@@ -169,27 +170,50 @@ test('daily Karachi slots prepare early, publish at the due time once and respec
   await domain.automate(tick('09:00'));
   assert.equal((await list('job')).length, count);
 });
-test('daily recovery replaces a failed topic once, then advances to the next slot', async t => {
-  const { domain, site, store, list } = await setup(t);
-  const updated = await domain.configureAutomation('automation-test', site.id, { enabled: true, mode: 'automatic', daily: schedule });
-  const day = updated.automation.daily.start.slice(0,10);
-  const tomorrow = new Date(Date.parse(day) + 86400000).toISOString().slice(0,10);
-  const tick = time => new Date(tomorrow + 'T' + time + ':00Z');
-  const fail = async (job,time) => store.put('job','automation-test',site.id,{...job,status:'failed',completedAt:tick(time).toISOString()});
-  await domain.automate(tick('03:00'));
-  const first = (await list('job'))[0];
-  await fail(first,'03:00');
-  await domain.automate(tick('03:15'));
-  assert.equal((await list('job')).length,1);
-  await domain.automate(tick('03:31'));
-  const second = (await list('job')).find(j => j.status === 'queued');
-  assert.equal(second.dailySlot,first.dailySlot);
-  assert.notEqual(second.topicId,first.topicId);
-  await fail(second,'03:32');
-  await domain.automate(tick('09:00'));
-  assert.equal((await list('job')).find(j => j.status === 'queued').dailySlot,tomorrow+'T14:00');
+test('daily writing failure waits ten minutes, retries the draft and rewrites once with the exact same title', async t => {
+  const { domain, site, store, list, calls } = await setup(t, {reviewCapacity:1});
+  const workspace = 'automation-test';
+  await domain.configureAutomation(workspace, site.id, { enabled: true, mode: 'automatic', daily: schedule });
+  const tick = new Date('2030-01-10T03:00Z');
+  await domain.automate(tick);
+  const [job] = await list('job');
+  const drafts = [];
+  domain.provider.write = async (topic,site,research,errors,model,draft) => {
+    drafts.push(draft);
+    return {article: drafts.length <= 4 ? validArticle({sections:[]}) : validArticle()};
+  };
+  await domain.runJob(workspace,job.id);
+  const waiting = await store.get('job',workspace,job.id);
+  assert.equal(Date.parse(waiting.retryAt)-Date.parse(waiting.retryScheduledAt),600000);
+  assert.equal(drafts.length,3);
+  await domain.runJob(workspace,job.id);
+  assert.equal(drafts.length,3);
+  await store.put('job',workspace,site.id,{...waiting,retryAt:new Date(0).toISOString()});
+  await domain.runJob(workspace,job.id);
+  assert.equal(drafts.length,4);
+  assert.ok(drafts[3]);
+  const fresh = (await list('job')).find(j => j.rewriteOf === job.id);
+  assert.equal(fresh.topicId,job.topicId);
+  assert.equal(fresh.dailySlot,job.dailySlot);
+  await domain.runJob(workspace,fresh.id);
+  assert.equal(drafts.length,5);
+  assert.equal(drafts[4],undefined);
+  assert.equal(calls(),1);
+  assert.equal((await list('article')).length,1);
+  assert.equal((await list('article'))[0].content.title,(await list('topic'))[0].title);
+  await domain.automate(tick);
+  assert.equal((await domain.publishDue(tick)).published,1);
+  assert.equal((await list('job')).length,2);
 });
-
+test('rewrite respects the budget even after an interrupted retry', async t => {
+  const { domain, config, site, store, list } = await setup(t,{monthlyBudget:1});
+  await config(); await domain.automate();
+  const [job] = await list('job');
+  await store.put('job','automation-test',site.id,{...job,status:'running',retryScheduledAt:new Date().toISOString()});
+  await domain.recoverInterrupted();
+  assert.equal((await list('job')).length,1);
+  assert.match((await list('job'))[0].error,/budget/);
+});
 test('existing Taaweel automatic setup adopts the daily plan once and honors opting out', async t => {
   const { store, domain, site } = await setup(t);
   const id = 'ace51f3f-55a2-4323-ae4c-249f425c56f8';
