@@ -16,7 +16,7 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
   assert.equal(cover.status, 200);
   assert.equal(cover.headers.get('content-type'), 'image/jpeg');
   assert.equal(await cover.text(), '');
-  for (const path of ['/automation', '/overview', '/websites', '/topics', '/articles', '/calendar', '/activity', '/delivery-api', '/mcp-connection', '/relay-publishing', '/articles/example-id']) {
+  for (const path of ['/automation', '/overview', '/websites', '/topics', '/articles', '/calendar', '/activity', '/delivery-api', '/mcp-connection', '/relay-publishing', '/knowledge', '/newsroom', '/articles/example-id']) {
     const routed = await fetch(origin + path);
     assert.equal(routed.status, 200);
     assert.match(routed.headers.get('content-type'), /text\/html/);
@@ -150,6 +150,15 @@ test('REST API: auth, tenant isolation, revision workflow, publication, key rota
   assert.equal((await call(`/api/articles/${article.id}`, { cookie: first.cookie })).status, 200);
   await call(`/api/sites/${site.id}/key`, { cookie: first.cookie, method: 'POST', input: {} });
   assert.equal((await call(`/api/v1/sites/${site.id}/articles`, { bearer: key })).status, 401);
+  const taaweel = (await call('/api/sites',{cookie:first.cookie,method:'POST',input:website({url:'https://taaweel.snapkodex.com/',approvedLinks:[]})})).body.site;
+  const base='/api/sites/'+taaweel.id;
+  for (const action of ['/newsroom','/explore']) {
+    assert.equal((await call(base+action)).status,401);
+    assert.equal((await call(base+action,{cookie:second.cookie})).status,404);
+    assert.equal((await call(base+action,{cookie:first.cookie})).status,200);
+  }
+  assert.equal((await call(base+'/newsroom/schedule',{cookie:first.cookie,method:'PUT',input:{time:'16:00'}})).status,200);
+  assert.equal((await call(base+'/newsroom',{cookie:first.cookie})).body.dailyTime,'16:00');
   await call('/api/auth/logout', { cookie: first.cookie, method: 'POST', input: {} });
   assert.equal((await call('/api/dashboard', { cookie: first.cookie })).status, 401);
 });

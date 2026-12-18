@@ -17,8 +17,12 @@ export function vector(text) {
 }
 export function retrieve(pages, query, maxChars = 12000) {
   const q = vector(query), ranked = [];
+  const terms = new Set(String(query).toLowerCase().split(/\s+/).filter(t=>!stops.has(t)));
   for (const page of pages) for (const chunk of page.chunks || []) {
-    const score = Object.entries(q).reduce((sum, [key, value]) => sum + value * (chunk.vector[key] || 0), 0);
+    const exact = page.locator && terms.has(page.locator);
+    const conceptScore = page.concepts?.length
+      ? page.concepts.filter(t=>terms.has(t)).length / Math.sqrt(Math.max(1,terms.size)*page.concepts.length) : 0;
+    const score = (exact ? 1 : 0) + .4 * conceptScore + Object.entries(q).reduce((sum, [key, value]) => sum + value * (chunk.vector[key] || 0), 0);
     ranked.push({ url: page.url, title: page.title, fetchedAt: page.fetchedAt, text: chunk.text, score });
   }
   ranked.sort((a,b) => b.score - a.score || a.url.localeCompare(b.url));
@@ -27,13 +31,13 @@ export function retrieve(pages, query, maxChars = 12000) {
     if (selected.length >= 8) break;
     if ((counts.get(entry.url) || 0) >= 2 || (entry.score <= 0 && selected.length >= 2)) continue;
     const text = entry.text.slice(0, maxChars - used - 300);
-    if (text.length < 100) break;
+    if (text.length < 80) { if (maxChars-used<380) break; continue; }
     selected.push({ ...entry, text, score: Number(entry.score.toFixed(4)) }); used += text.length + 300;
     counts.set(entry.url, (counts.get(entry.url) || 0) + 1);
   }
   return selected;
 }
-export function parsePage(body, url, fetchedAt = new Date().toISOString()) {
+export function parsePage(body, url, fetchedAt = new Date().toISOString(), previous) {
   const $ = Buffer.isBuffer(body) ? loadBuffer(body) : load(body);
   const title = tidy($('title').first().text()).slice(0,300), description = tidy($('meta[name="description"]').attr('content')).slice(0,2000);
   const robots = tidy($('meta[name="robots"]').attr('content'));
@@ -44,7 +48,7 @@ export function parsePage(body, url, fetchedAt = new Date().toISOString()) {
   const structuredData = $('script[type="application/ld+json"]').toArray().slice(0,8).map(node => { try { const text = $(node).text(); return text.length < 15000 ? JSON.parse(text) : null; } catch { return null; } }).filter(Boolean);
   $('script,style,noscript,template,iframe,form,svg,[hidden],[aria-hidden="true"]').remove();
   const root = $('main').first().length ? $('main').first() : $('article').first().length ? $('article').first() : $('body');
-  const headings = root.find('h1,h2,h3,h4').toArray().map(node => ({ level: Number(node.tagName[1]), text: tidy($(node).text()).slice(0,500) })).filter(heading => heading.text).slice(0,100);
+  const headings = root.find('h1,h2,h3,h4,h5,h6').toArray().map(node => ({ level: Number(node.tagName[1]), text: tidy($(node).text()).slice(0,500) })).filter(heading => heading.text).slice(0,100);
   const blocks = [];
   root.find('h1,h2,h3,h4,h5,h6,p,li,pre,tr,blockquote').each((_,node) => {
     if ($(node).parents('li,pre,blockquote').length) return;
@@ -54,12 +58,14 @@ export function parsePage(body, url, fetchedAt = new Date().toISOString()) {
   const fullText = blocks.join('\n\n') || tidy(root.text());
   const text = fullText.slice(0,60000);
   const markdown = `# ${title || url}\n\nURL: ${url}\nFetched: ${fetchedAt}\nCanonical: ${canonical || ''}\nDescription: ${description}\n\n${text}\n\n## Website links\n\n${links.map(link => `- ${link.title || link.url}: ${link.url}`).join('\n')}`;
-  const chunks = [];
-  for (let offset = 0; offset < text.length && chunks.length < 40; offset += 1600) {
+  const contentHash = createHash('sha256').update(`${title}\n${description}\n${text}`).digest('hex');
+  const unchanged = previous?.contentHash === contentHash;
+  const chunks = unchanged ? previous.chunks : [];
+  for (let offset = 0; !unchanged && offset < text.length && chunks.length < 40; offset += 1600) {
     const part = text.slice(offset, offset + 2000);
     chunks.push({ text: part, vector: vector(`${title} ${description} ${part}`) });
   }
-  return { url, title, description, canonical, robots, headings, links, images, structuredData, markdown, chunks, fetchedAt, contentHash: createHash('sha256').update(`${title}\n${description}\n${text}`).digest('hex'), textLength: text.length, truncated: fullText.length > text.length };
+  return { url, title, description, canonical, robots, headings, links, images, structuredData, markdown, chunks, fetchedAt, contentHash, textLength: text.length, truncated: fullText.length > text.length };
 }
 
 export function suggestWebsiteSettings(body, url) {

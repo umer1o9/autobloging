@@ -11,6 +11,7 @@ const plain = value => String(value || '').replace(/\s+/g, ' ').trim();
 const clip = (value, limit) => Array.from(value).slice(0, limit).join('');
 
 function articleSocialCaption(content, articleUrl) {
+  if (content.category==='News') return [plain(content.title),clip(plain(content.excerpt),400),articleUrl].join('\n\n');
   const unique = lines => [...new Map(lines.filter(Boolean).map(line => [line.toLowerCase(), line])).values()];
   const questions = unique((content.faqs || []).map(item => plain(item.question))).slice(0, 2)
     .map(question => clip(question, 149).replace(/[.!?…]+$/, '') + '?');
@@ -134,7 +135,7 @@ export class SocialPublishing {
   async prepare(workspace, site, article, publish = false) {
     const targets = relayPlatforms.map(platform => this.relayTarget(site, platform)).filter(Boolean);
     if (!targets.length || !article.content.slug) return;
-    const articleUrl = new URL(site.social.path.replace('{slug}', encodeURIComponent(article.content.slug)), site.url).href;
+    const articleUrl = new URL((article.news ? '/news/{slug}' : site.social.path).replace('{slug}', encodeURIComponent(article.content.slug)), site.url).href;
     const title = plain(article.content.title);
     const caption = articleSocialCaption(article.content, articleUrl);
     for (const target of targets) {

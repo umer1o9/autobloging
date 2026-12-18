@@ -51,3 +51,17 @@ fieldset{border:0;padding:0;margin:0;min-width:0}details{margin:18px 0;border:1p
 @media (max-width: 720px) {
   .mobile-brand { display: block; margin-bottom: 18px; }
 }
+
+.desk {display:grid; gap:20px; min-width:0}
+.desk .panel {padding:24px; overflow-wrap:anywhere; margin:0}
+.desk .panel-head {padding:0 0 16px; flex-wrap:wrap; gap:12px}
+.desk a {color:#16634b; text-underline-offset:3px}
+.desk-row {display:flex; flex-wrap:wrap; gap:14px; align-items:center; justify-content:space-between; padding:18px 0; border-bottom:1px solid #dde7e2}
+.desk-row>div:first-child {flex:1 1 300px}
+.desk-row p {margin:6px 0}
+.desk details {padding:12px 0; line-height:1.6}
+.desk summary {cursor:pointer; font-weight:600}
+#desk-search {margin:16px 0}
+#desk-search input {flex:1 1 220px; margin:0}
+#news-form textarea {min-height:165px}
+#article-fields textarea[id^="news-body"] {min-height:185px}

@@ -1,3 +1,4 @@
+import { desks, voices } from './news.js';
 import http from 'node:http';
 import { startServer } from './startup.js';
 import { createMcpEndpoint } from './mcp.js';
@@ -126,7 +127,9 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
         const key = req.headers.authorization?.startsWith('Bearer ') ? req.headers.authorization.slice(7) : '';
         const offset = Number(url.searchParams.get('offset') || 0), limit = Number(url.searchParams.get('limit') || 20);
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new AppError(400, 'Use offset >= 0 and limit between 1 and 100.');
-        const result = await domain.delivered(match[1], key, match[2], { offset, limit });
+        const channel = url.searchParams.get('channel') || (match[2] ? undefined : 'blog');
+        if (channel && !['news','blog','all'].includes(channel)) throw new AppError(400,'Choose the blog, news or all channel.');
+        const result = await domain.delivered(match[1], key, match[2], { offset, limit, channel });
         return send(res, 200, match[2] ? { article: result } : result);
       }
       if (path.startsWith('/api/')) {
@@ -155,11 +158,12 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
             facebookActive: !!domain.social.relayTarget(s, 'facebook') && relayConfigured,
             reservedCents: await domain.reserved(workspace, s.id), knowledge: knowledgeSummary(await store.getKnowledge(workspace, s.id))
           })));
-          const articles = articleRecords.map(({ content, research, ...a }) => ({
+          const articles = articleRecords.map(({ content, research, news, contextLinks, ...a }) => ({
+            ...(news && {news:true}),
             ...a, title: content.title, slug: content.slug,
             linkedinPublished: socialPublished.linkedin.has(a.id), facebookPublished: socialPublished.facebook.has(a.id)
           }));
-          return send(res, 200, { user, sites, topics, articles, jobs: jobRecords.map(({ research, candidate, settings, websiteKnowledge, ...j }) => j), provider: { ready: provider.ready, models: provider.models, images: { configured: imageProvider.configured, defaults: imageProvider.defaults, models: imageProvider.models } } });
+          return send(res, 200, { user, sites, topics, articles, jobs: jobRecords.map(({ research, candidate, settings, websiteKnowledge, newsEvidence, assessment, analyses, sources, ...j }) => j), provider: { ready: provider.ready, models: provider.models, images: { configured: imageProvider.configured, defaults: imageProvider.defaults, models: imageProvider.models } } });
         }
         if (path === '/api/relay/connection' && method === 'PUT') {
           const { apiKey } = await body(req);
@@ -172,6 +176,18 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
           return send(res, 200, { suggestions: await domain.websiteSettingsSuggestions(url) });
         }
         let match;
+        if ((match = path.match(/^\/api\/sites\/([^/]+)\/(explore|newsroom|newsroom\/feeds|newsroom\/schedule|newsroom\/scan)$/))) {
+          const [,siteId,action]=match;
+          const site=await domain.news.site(workspace,siteId);
+          if (action==='explore' && method==='GET') return send(res,200,await domain.knowledge.engine(workspace,siteId).explore((url.searchParams.get('q')||'').slice(0,500)));
+          if (action==='newsroom' && method==='GET') return send(res,200,{voices,desks,...site.newsroom});
+          if (action==='newsroom' && method==='POST') return send(res,202,await domain.news.queue(workspace,siteId,await body(req)));
+          if (action==='newsroom/feeds' && method==='PUT') await domain.news.configure(workspace,siteId,(await body(req)).feeds||'');
+          else if (action==='newsroom/schedule' && method==='PUT') await domain.news.schedule(workspace,siteId,(await body(req)).time);
+          else if (action==='newsroom/scan' && method==='POST') await domain.news.scan(workspace,siteId);
+          else throw new AppError(405,'Method not allowed.');
+          return send(res,200,{ok:true});
+        }
         if ((match = path.match(/^\/api\/sites\/([^/]+)\/relay(?:\/(accounts|posts\/([a-f0-9-]+)))?$/))) {
           const site = await domain.need('site', workspace, match[1]);
           if (!match[2] && method === 'GET') return send(res, 200, await domain.social.view(workspace, site));
@@ -226,7 +242,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
         '/autoblog-logo.png': ['autoblog-logo.png', 'image/png'],
         '/favicon.png': ['favicon.png', 'image/png'],
       };
-      const appRoutes = new Set(['/', ...Object.values({ automation: '/automation', overview: '/overview', sites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', jobs: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing' })]);
+      const appRoutes = new Set(['/', ...Object.values({ automation: '/automation', overview: '/overview', sites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', jobs: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing', explore:'/knowledge', newsroom:'/newsroom' })]);
       const file = files[path] || (appRoutes.has(path) || /^\/articles\/[^/]+$/.test(path) ? ['index.html', 'text/html'] : null);
       if (method !== 'GET' || !file) throw new AppError(404, 'Not found.');
       const contentType = file[1].startsWith('text/') ? file[1] + '; charset=utf-8' : file[1];

@@ -204,6 +204,8 @@ Integrating another website? See the [Delivery API integration guide](docs/DELIV
 
 ## Website knowledge
 
+For Taaweel, see the [Knowledge Engine and Newsroom guide](docs/TAAWEEL_KNOWLEDGE_NEWS.md) for the extended sitemap index, contextual blog links, source checks, three editorial perspectives and separate News release schedule.
+
 Select a website under **Websites** to resync its public pages, browse/download saved Markdown and search its knowledge index. The existing worker resumes bounded crawl batches and uses relevant passages during article generation. See [website knowledge and deployment notes](docs/WEBSITE_KNOWLEDGE.md). This feature uses database migration **2**, applied automatically by the web entry point when missing; no new environment variables are needed.
 
 ## MCP access for AI assistants

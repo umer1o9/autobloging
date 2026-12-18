@@ -1,8 +1,9 @@
+import { Newsroom, validateNews } from './news.js';
 import { dailyPlan, localClock, dayOffset, defaultTimes } from './daily.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
 import { normalizeArticle, validateArticle, httpUrl, emptyArticle, renderArticle, citedReferenceNumbers } from './content.js';
 import { WebsiteKnowledge } from './website-knowledge.js';
-import { isTaaweel } from './taaweel.js';
+import { isTaaweel, taaweelPublic, linkingPlan, similarTitle } from './taaweel.js';
 import { timedOperation } from './timing.js';
 import { SocialPublishing } from './social.js';
 import { crawlUrl } from './website-fetch.js';
@@ -14,10 +15,18 @@ const requireValue = (condition, message, status = 400) => { if (!condition) thr
 const now = () => new Date().toISOString();
 const int = (v, min, max, name) => { requireValue(Number.isInteger(v) && v >= min && v <= max, `${name} must be between ${min} and ${max}.`); return v; };
 const money = (v, name) => { requireValue(Number.isFinite(v) && v >= 0 && v <= 100000, `${name} must be a non-negative USD amount.`); return Math.round(v * 100); };
+function validationSite(site, article) {
+  return isTaaweel(site.url) && article.contextLinks
+    ? {...site, approvedLinks:[...site.approvedLinks,...article.contextLinks]} : site;
+}
+function reviewArticle(article,site) {
+  if (article.news) return validateNews(article.content,article.news);
+  return validateArticle(article.content,validationSite(site,article));
+}
 export class Domain {
-  constructor(store, provider, imageProvider = { configured: {}, defaults: {}, ready: () => false }) { this.store = store; this.provider = provider; this.imageProvider = imageProvider; this.running = new Set(); this.knowledge = new WebsiteKnowledge(store); this.social = new SocialPublishing(store); }
+  constructor(store, provider, imageProvider = { configured: {}, defaults: {}, ready: () => false }) { this.store = store; this.provider = provider; this.imageProvider = imageProvider; this.running = new Set(); this.knowledge = new WebsiteKnowledge(store); this.social = new SocialPublishing(store); this.news = new Newsroom(this); }
   async need(kind, workspace, id) { const value = (await this.store.get(kind, workspace, id)); requireValue(value, 'Not found.', 404); return value; }
-  safeSite(site) { const { apiKeyHash, facebookConnection, facebookApp, linkedinConnection, linkedinApp, ...safe } = site; return { ...safe, hasApiKey: !!apiKeyHash }; }
+  safeSite(site) { const { apiKeyHash, newsroom, facebookConnection, facebookApp, linkedinConnection, linkedinApp, ...safe } = site; return { ...safe, hasApiKey: !!apiKeyHash }; }
   async saveSite(workspace, input, id) {
     return (await this.store.transaction(async () => {
       const previous = id ? (await this.need('site', workspace, id)) : {};
@@ -61,7 +70,10 @@ export class Domain {
     } catch { /* External errors can contain host and connection details. */ }
     throw new AppError(422, 'Could not read the website. Check the public URL or fill in these fields manually.');
   }
-  async syncWebsites(log) { return this.knowledge.runBatch(log); }
+  async syncWebsites(log = console.log) {
+    try { await this.news.monitor(); } catch { log('[news] Feed scan failed.'); }
+    try { await this.knowledge.runBatch(log); } catch { log('[knowledge] Index maintenance failed.'); }
+  }
   async queueWebsiteSync(workspace, id) {
     return this.store.transaction(async () => this.knowledge.queue(workspace, await this.need('site', workspace, id)), workspace);
   }
@@ -97,7 +109,7 @@ export class Domain {
     }, workspace);
   }
   async prepareAutomaticSite(workspace, site) {
-    if (site.editorialReviewed || (site.approvedLinks.length >= 3 && site.approvedLinks.some(link => link.service))) return site;
+    if (isTaaweel(site.url) || site.editorialReviewed || (site.approvedLinks.length >= 3 && site.approvedLinks.some(link => link.service))) return site;
     const origin = new URL(site.url).origin;
     const candidates = [
       ...site.approvedLinks.map(link => ({ ...link, service: link.service || /\/(services?|solutions?|products?)(?:\/|$)/i.test(new URL(link.url).pathname) })),
@@ -129,8 +141,8 @@ export class Domain {
         try {
           requireValue(!site.publicationPaused && !site.generationPaused, 'Website generation or publication is paused.', 409);
           if (config.mode === 'automatic') site = await this.prepareAutomaticSite(workspace, site);
-          const articles = await this.store.list('article', workspace, site.id);
-          const jobs = await this.store.list('job', workspace, site.id);
+          const articles = (await this.store.list('article', workspace, site.id)).filter(a=>!a.news);
+          const jobs = (await this.store.list('job', workspace, site.id)).filter(j=>!j.news);
           const failures = jobs.filter(job => job.status === 'failed' && !job.rewriteId && !config.acknowledgedFailures?.includes(job.id));
           if (options.force && failures.length) {
             config.acknowledgedFailures = [...(config.acknowledgedFailures || []), ...failures.map(job => job.id)];
@@ -151,7 +163,7 @@ export class Domain {
               if (!key || key > plan.current) continue;
               if (articles.some(a => a.status === 'published' && at - Date.parse(a.publishedAt) < 3600000)) continue;
             }
-            const report = validateArticle(article.content, site);
+            const report = reviewArticle(article,site);
             if (!report.valid || report.score < 85) continue;
             const automatic = article.status === 'draft';
             if (automatic) {
@@ -180,7 +192,7 @@ export class Domain {
           }
           requireValue(plan || options.force || !config.nextRunAt || new Date(config.nextRunAt) <= at, `Next article: ${config.nextRunAt}`, 409);
           const legacy = slot && jobs.find(j => j.dailySlot === slot && j.status === 'failed' && !j.rewriteId);
-          let topic = legacy ? await this.need('topic', workspace, legacy.topicId) : (await this.store.list('topic', workspace, site.id)).filter(t => t.status === 'queued' && !t.articleId)
+          let topic = legacy ? await this.need('topic', workspace, legacy.topicId) : (await this.store.list('topic', workspace, site.id)).filter(t => !t.news && t.status === 'queued' && !t.articleId)
             .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))[0];
           if (!topic) {
             const existing = await this.store.list('topic', workspace, site.id);
@@ -245,6 +257,7 @@ export class Domain {
   async createDraft(workspace, topicId) {
     return (await this.store.transaction(async () => {
       const topic = (await this.need('topic', workspace, topicId));
+      requireValue(!topic.news, 'Use the newsroom to prepare a news draft.');
       requireValue(topic.status !== 'generating', 'Generation is still running.', 409);
       if (topic.articleId) return (await this.need('article', workspace, topic.articleId));
       const article = { id: randomUUID(), topicId, siteId: topic.siteId, status: 'draft', revision: 1, approvedRevision: null, scheduledAt: null, createdAt: now(), content: emptyArticle(topic.title), research: null };
@@ -259,6 +272,16 @@ export class Domain {
       requireValue(article.revision === input.revision, 'This article changed. Reload before saving.', 409);
       requireValue(article.status !== 'published', 'Unpublish before editing a live article.', 409);
       const content = normalizeArticle(input.content || {});
+      if (article.news) {
+        content.category='News';
+        content.author='Taaweel editorial team · AI-assisted';
+        content.callToAction=article.content.callToAction;
+        content.references=article.content.references;
+        if (article.news.correctionRequired && String(input.correction||'').trim().length>=10) {
+          article.news.corrections.push({date:now(),note:String(input.correction).trim().slice(0,800)});
+          article.news.correctionRequired=false;
+        }
+      }
       requireValue(!(await this.store.list('article', workspace, article.siteId)).some(a => a.id !== id && a.content.slug && a.content.slug === content.slug), 'Another article already uses this slug.', 409);
       Object.assign(article, { content, revision: article.revision + 1, approvedRevision: null, reviewedBy: null, automaticRevision: null, approvalMethod: null, automationGenerated: false, status: 'draft', scheduledAt: null, rejectionReason: null, updatedAt: now() });
       (await this.store.put('article', workspace, article.siteId, article)); (await this.store.audit(workspace, article.siteId, 'draft.updated', id));
@@ -269,7 +292,7 @@ export class Domain {
   async articleDetail(workspace, id) {
     const article = (await this.need('article', workspace, id)), site = (await this.need('site', workspace, article.siteId));
     const content = normalizeArticle(article.content);
-    return { ...article, content, validation: validateArticle(content, site), html: renderArticle(content) };
+    return { ...article, content, validation: reviewArticle(article,site), html: renderArticle(content,article.news) };
   }
   imagePrompt(content, site, target, index, supplied = '', taaweelCover = false) {
     const section = target === 'section' ? content.sections[index] : null;
@@ -336,8 +359,12 @@ export class Domain {
       requireValue(article.revision === input.revision, 'Article changed; reload and review the current revision.', 409);
       if (action === 'approve') {
         requireValue(['draft', 'rejected'].includes(article.status), 'Only a draft can be approved.', 409);
-        const report = validateArticle(article.content, site);
+        const report = reviewArticle(article,site);
         requireValue(report.valid && report.score >= 85, report.errors.join(' ') || 'Quality score is below 85.');
+        if (article.news) {
+          requireValue(input.newsReviewed===true && actor, 'Confirm source independence, religious references, uncertainties and all three perspectives.');
+          article.news.reviewedRevision=article.revision;
+        }
         requireValue(input.evidenceReviewed === true, 'Confirm you reviewed factual claims against their sources.');
         Object.assign(article, { status: 'approved', approvedRevision: article.revision, reviewedBy: actor, reviewedAt: now(), rejectionReason: null });
       } else if (action === 'reject') {
@@ -354,11 +381,12 @@ export class Domain {
       } else if (action === 'publish') {
         requireValue(!site.publicationPaused, 'Publication is paused for this website.', 409);
         requireValue(['approved', 'scheduled'].includes(article.status) && article.approvedRevision === article.revision, 'Approve the current revision first.', 409);
-        const report = validateArticle(article.content, site);
+        const report = reviewArticle(article,site);
         requireValue(report.valid && report.score >= 85, report.errors.join(' ') || 'Quality score is below 85.');
         Object.assign(article, { status: 'published', publishedAt: now(), scheduledAt: null });
       } else if (action === 'unpublish') {
         requireValue(article.status === 'published', 'Article is not published.', 409);
+        if (article.news) article.news.correctionRequired=true;
         Object.assign(article, { status: 'draft', approvedRevision: null, automaticRevision: null, automationGenerated: false, scheduledAt: null, publishedAt: null });
       } else throw new AppError(400, 'Unknown action.');
       await this.store.put('article', workspace, article.siteId, article);
@@ -369,17 +397,19 @@ export class Domain {
     }, workspace));
   }
   async publishDue(at = new Date()) {
+    await this.news.scheduleApproved(at);
     let count = 0;
     for (const { workspace, value: candidate } of await this.store.dueArticles(at.toISOString())) {
       count += await this.store.transaction(async () => {
         const article = await this.need('article', workspace, candidate.id);
         if (article.status !== 'scheduled' || !article.scheduledAt || new Date(article.scheduledAt) > at) return 0;
         const site = await this.need('site', workspace, article.siteId);
-        const validation = validateArticle(article.content, site);
+        const validation = reviewArticle(article,site);
+        if (article.news && (!article.reviewedBy || article.news.reviewedRevision!==article.revision || article.approvedRevision!==article.revision)) return 0;
         if (site.publicationPaused || !(article.approvedRevision === article.revision || (site.automation?.enabled && site.automation.mode === 'automatic' && article.automaticRevision === article.revision)) || (article.automationScheduled && !site.automation?.enabled) || !validation.valid || validation.score < 85) return 0;
         if (article.automationScheduled && article.dailySlot && site.automation?.daily) {
           const others = await this.store.list('article', workspace, site.id);
-          if (others.some(a => a.status === 'published' && (a.dailySlot === article.dailySlot || at - Date.parse(a.publishedAt) < 3600000))) return 0;
+          if (others.some(a => !a.news && a.status === 'published' && (a.dailySlot === article.dailySlot || at - Date.parse(a.publishedAt) < 3600000))) return 0;
         }
         const published = { ...article, status: 'published', publishedAt: at.toISOString() };
         await this.store.put('article', workspace, article.siteId, published);
@@ -395,7 +425,7 @@ export class Domain {
     const record = await this.store.findDeliverySite(siteId, hash(key));
     requireValue(record, 'Valid website delivery key required.', 401);
     const result = await this.store.published(record.workspace, siteId, { ...pagination, slug });
-    const project = a => { const content = normalizeArticle(a.content); return { id: a.id, ...content, references: content.references.map(({ title, url }) => ({ title, url })), publishedAt: a.publishedAt, updatedAt: a.updatedAt || a.publishedAt, html: renderArticle(content) }; };
+    const project = a => { const content = normalizeArticle(a.content); return { id: a.id, ...content, ...(a.news && {news:{desk:a.news.desk,corrections:a.news.corrections,checkedAt:a.news.packet.checkedAt}}), references: content.references.map(({ title, url }) => ({ title, url })), publishedAt: a.publishedAt, updatedAt: a.updatedAt || a.publishedAt, html: renderArticle(content,a.news) }; };
     if (slug) { requireValue(result, 'Article not found.', 404); return project(result); }
     return { articles: result.items.map(project), total: result.total, offset: result.offset, limit: result.limit };
   }
@@ -404,14 +434,20 @@ export class Domain {
     requireValue(this.provider?.ready, 'AI is not configured. Configure the server provider settings, or create a draft manually.', 503);
     const job = (await this.store.transaction(async () => {
       const topic = (await this.need('topic', workspace, topicId)), site = (await this.need('site', workspace, topic.siteId));
+      requireValue(!topic.news, "Use the newsroom to retry a news event.");
       requireValue(!site.generationPaused, 'Generation is paused for this website.', 409);
-      requireValue(site.approvedLinks.length >= 3 && site.approvedLinks.some(l => l.service), 'The website needs at least three safe internal links, including a service link, before paid generation.');
+      if (isTaaweel(site.url)) {
+        requireValue(site.approvedLinks.some(link=>taaweelPublic(link.url)) || await this.knowledge.engine(workspace,site.id).hasDocuments(),
+          'Sync Taaweel knowledge or add an approved public resource before generation.');
+      } else {
+        requireValue(site.approvedLinks.length >= 3 && site.approvedLinks.some(l => l.service), 'The website needs at least three safe internal links, including a service link, before paid generation.');
+      }
       requireValue(!topic.articleId && topic.status !== 'generating', 'This topic already has a draft or an active job.', 409);
       requireValue(site.jobBudgetCents > 0 && (await this.reserved(workspace, site.id)) + site.jobBudgetCents <= site.monthlyBudgetCents, 'Not enough unreserved monthly budget.', 409);
-      const monthJobs = (await this.store.list('job', workspace, site.id)).filter(j => j.createdAt.startsWith(now().slice(0, 7)));
+      const monthJobs = (await this.store.list('job', workspace, site.id)).filter(j => !j.news && j.createdAt.startsWith(now().slice(0, 7)));
       requireValue(new Set(monthJobs.map(j => j.topicId)).size < site.monthlyVolume || monthJobs.some(j => j.topicId === topic.id), 'Monthly generation target reached.', 409);
-      const pendingArticles = (await this.store.list('article', workspace, site.id)).filter(a => ['draft', 'rejected'].includes(a.status) && (site.automation?.mode !== 'automatic' || a.automationGenerated));
-      requireValue(pendingArticles.length + (await this.store.list('job', workspace, site.id)).filter(j => ['queued', 'running'].includes(j.status)).length < site.reviewCapacity, 'Review queue is at capacity.', 409);
+      const pendingArticles = (await this.store.list('article', workspace, site.id)).filter(a => !a.news && ['draft', 'rejected'].includes(a.status) && (site.automation?.mode !== 'automatic' || a.automationGenerated));
+      requireValue(pendingArticles.length + (await this.store.list('job', workspace, site.id)).filter(j => !j.news && ['queued', 'running'].includes(j.status)).length < site.reviewCapacity, 'Review queue is at capacity.', 409);
       const previous = (await this.store.list('job', workspace, site.id)).find(j => j.topicId === topicId && j.research?.sources?.length >= 2 &&
         (!isTaaweel(site.url) || Array.isArray(j.research.requiredWebsiteSources)));
       const job = { id: randomUUID(), siteId: site.id, topicId, status: 'queued', stage: 'queued', attempts: 0, createdAt: now(), reservedCents: site.jobBudgetCents, costStatus: 'unreconciled', research: previous?.research || null, websiteKnowledge: previous?.websiteKnowledge || null, usage: [], settings: { site: this.safeSite(site), models: this.provider.models, promptVersion: '4', schemaVersion: '1', maxWritingPasses: 3, maxJobAttempts: 2 } };
@@ -448,14 +484,15 @@ export class Domain {
       }, workspace);
       console.log(`[worker] ${now()} job=${id} after claiming job claimed=${!!job} elapsedMs=${Date.now() - claimStarted}`);
       if (!job) return;
-      let topic = (await this.need('topic', workspace, job.topicId)); const site = { ...job.settings.site };
+      let topic = (await this.need('topic', workspace, job.topicId)); const site = { ...job.settings?.site };
       if (job.fixedTitle) {
         topic = { ...topic, title: job.fixedTitle, fixedTitle: job.fixedTitle };
         if (topic.discoveredAt) topic.autoDiscover = false;
       }
       const checkpoint = async patch => { Object.assign(job, patch); (await this.store.put('job', workspace, job.siteId, job)); };
+      if (job.news) return await this.news.run(workspace,job,topic,checkpoint,ensureTime);
       const taaweel = isTaaweel(site.url);
-      const getKnowledge = (subject, audience = '') => this.knowledge.context(workspace, site.id, `${subject.title} ${subject.brief || ''} ${audience}`, {
+      const getKnowledge = (subject, audience = '') => this.knowledge.context(workspace, site.id, `${subject.autoDiscover ? (subject.themes || []).join(' ') : subject.title} ${subject.brief || ''} ${audience}`, {
         editorial: taaweel,
         urls: [...(subject.sourceUrls || []), ...(subject.brief?.match(/https?:\/\/[^\s<>"|]+/gi) || []).map(url => url.replace(/[.,);]+$/, ''))]
       });
@@ -494,6 +531,8 @@ export class Domain {
         if (!taaweel) await checkpoint({ websiteKnowledge: await getKnowledge(topic) });
       }
       if (job.websiteKnowledge) site.knowledgeContext = knowledgeText(job.websiteKnowledge);
+      const contextLinks = taaweel ? linkingPlan(site,job.websiteKnowledge) : [];
+      site.approvedLinks = [...site.approvedLinks,...contextLinks];
       requireValue(job.research.sources.length >= 2, 'Research returned fewer than two usable sources. Revise the topic and retry.');
       let content = job.candidate, validation = job.validation;
       const maxWritingPasses = Math.max(1, Math.min(3, Number(job.settings.maxWritingPasses) || 3));
@@ -550,7 +589,8 @@ export class Domain {
         const currentTopic = (await this.need('topic', workspace, topic.id));
         requireValue(!currentTopic.articleId, 'Topic already has an article.', 409);
         requireValue(!(await this.store.list('article', workspace, site.id)).some(a => a.content.slug === content.slug), 'Generated slug already exists.');
-        const article = { id: randomUUID(), topicId: topic.id, siteId: site.id, status: 'draft', revision: 1, approvedRevision: null, scheduledAt: null, createdAt: now(), automationGenerated: job.automationGenerated === true, ...(job.dailySlot && { dailySlot: job.dailySlot }), content, research: job.research };
+        if (taaweel && topic.autoDiscover) requireValue(!(await this.store.list('article',workspace,site.id)).some(a=>similarTitle(a.content.title,content.title)), 'Another article already answers this question. Select a different angle.');
+        const article = { id: randomUUID(), topicId: topic.id, siteId: site.id, status: 'draft', revision: 1, approvedRevision: null, scheduledAt: null, createdAt: now(), automationGenerated: job.automationGenerated === true, ...(job.dailySlot && { dailySlot: job.dailySlot }), content, research: job.research, ...(taaweel && {contextLinks}) };
         (await this.store.put('article', workspace, site.id, article));
         await this.social.prepare(workspace, await this.need('site', workspace, site.id), article);
         (await this.store.put('topic', workspace, site.id, { ...currentTopic, status: 'review', articleId: article.id }));

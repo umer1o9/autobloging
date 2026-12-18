@@ -1,4 +1,4 @@
-import { isTaaweel } from './taaweel.js';
+import { isTaaweel, classify } from './taaweel.js';
 
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 export const words = text => String(text ?? '').trim().split(/\s+/).filter(Boolean).length;
@@ -47,9 +47,20 @@ export function validateArticle(article, site) {
   if (new Set(article.references.filter(r => r.url && r.evidence && r.title).map(r => r.url)).size < 2) errors.push('Add at least two distinct source URLs with titles and supporting evidence notes.');
   if (article.references.some(r => !r.url || !r.evidence)) errors.push('Every source needs a safe URL and evidence note.');
   if ([...citedReferenceNumbers(article)].some(number => !article.references[number - 1]?.url)) errors.push('Make every [ref:1] style citation point to a source in the References list.');
-  if (article.internalLinks.length < 3 || article.internalLinks.length > 5) errors.push('Add three to five approved internal links.');
+  if (isTaaweel(site.url)) {
+    if (article.category.toLowerCase()==='news') errors.push('Create News analyses in the Newsroom for evidence checks and human review.');
+    const urls = article.internalLinks.map(link=>link.url);
+    if (!urls.length || urls.length>6 || new Set(urls).size!==urls.length) errors.push('Choose one to six distinct, relevant public links.');
+    if (article.internalLinks.some(l=>classify(l.url)?.gated || l.title.length<3 || /^(click here|read more|learn more)$/i.test(l.title))) errors.push('Use meaningful public link labels. Reserve sign-in links for the closing action.');
+    const body=article.sections.flatMap(s=>[...s.paragraphs,...s.bullets,...s.subsections.flatMap(part=>[...part.paragraphs,...part.bullets])]).join(' ').toLowerCase();
+    if (article.internalLinks.some(l=>site.approvedLinks.some(a=>a.url===l.url && a.context) && !body.includes(l.title.toLowerCase())))
+      errors.push('Use the exact link label for each suggested contextual resource in a relevant paragraph.');
+    if (classify(article.callToAction.url)?.gated && !/sign[ -]?in|log[ -]?in/i.test(article.callToAction.label)) errors.push('Tell readers the closing action requires sign-in.');
+    if (article.references.some(r=>classify(r.url)?.gated)) errors.push('Private product pages cannot be cited as evidence.');
+    if (article.references.some(r=>classify(r.url)?.role==='community')) errors.push('Use forum links for discussion and cite the original evidence.');
+  } else if (article.internalLinks.length < 3 || article.internalLinks.length > 5) errors.push('Add three to five approved internal links.');
   if (article.internalLinks.some(l => !site.approvedLinks.some(a => a.url === l.url))) errors.push('Internal links must come from this website’s approved links.');
-  if (!article.internalLinks.some(l => site.approvedLinks.some(a => a.url === l.url && a.service))) errors.push('Include at least one approved service link.');
+  if (!isTaaweel(site.url) && !article.internalLinks.some(l => site.approvedLinks.some(a => a.url === l.url && a.service))) errors.push('Include at least one approved service link.');
   if (article.sections.filter(s => s.bullets.length > 0).length < 2) errors.push('Include lists in at least two sections.');
   if (article.sections.some(s => s.paragraphs.some(p => words(p) > 120))) errors.push('Keep every paragraph at or below 120 words.');
   if (article.sections.some(s => s.subsections.some(sub => !sub.heading || !sub.paragraphs.length || sub.paragraphs.some(p => words(p) > 120)))) errors.push('Every subsection needs a heading and paragraphs of at most 120 words.');
@@ -72,7 +83,7 @@ export function citedReferenceNumbers(article) {
   ]);
   return new Set(blocks.flatMap(block => [...block.matchAll(citationPattern)].map(match => Number(match[1]))));
 }
-export function renderArticle(a) {
+export function renderArticle(a, news) {
   a = normalizeArticle(a);
   const e = escapeHtml;
   const id = value => String(value || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -105,6 +116,16 @@ export function renderArticle(a) {
   const toc = a.sections.map(section => `<li><a href="#${e(id(section.heading))}">${e(section.heading)}</a>${section.subsections.length ? `<ol>${section.subsections.map(sub => `<li><a href="#${e(id(sub.heading))}">${e(sub.heading)}</a></li>`).join('')}</ol>` : ''}</li>`).join('');
   const summary = a.visualSummary.steps.length ? `<aside class="visual-summary"><div class="content-label">Visual summary</div><h2>${e(a.visualSummary.title)}</h2>${a.visualSummary.description ? `<p>${e(a.visualSummary.description)}</p>` : ''}<ol>${a.visualSummary.steps.map((step, index) => `<li><b>${index + 1}</b><div><strong>${e(step.title)}</strong><span>${e(step.description)}</span></div></li>`).join('')}</ol>${a.visualSummary.caption ? `<small>${e(a.visualSummary.caption)}</small>` : ''}</aside>` : '';
   const table = a.table.headers.length ? `${a.table.title ? `<h2 id="${e(id(a.table.title))}">${e(a.table.title)}</h2>` : ''}${a.table.intro ? `<p>${e(a.table.intro)}</p>` : ''}<div class="article-table-wrap"><table><thead><tr>${a.table.headers.map(h => `<th scope="col">${e(h)}</th>`).join('')}</tr></thead><tbody>${a.table.rows.map(r => `<tr>${r.map(c => `<td>${e(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
+  if (news) {
+    const resources = a.internalLinks.map(l=>`<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('');
+    const corrections = news.corrections.map(c=>`<p><strong>Correction · ${e(c.date.slice(0,10))}</strong> ${e(c.note)}</p>`).join('');
+    return `<article class="autoblog-article"><div class="article-category">News · ${e(news.desk)}</div>
+      <h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage,'cover-image')}${corrections}
+      ${a.sections.map(s=>`<section><h2>${e(s.heading)}</h2>${s.paragraphs.map(p=>`<p>${prose(p)}</p>`).join('')}</section>`).join('')}
+      ${resources ? `<section><h2>Explore Taaweel</h2><ul>${resources}</ul></section>` : ''}
+      <section class="article-references"><h2>References</h2><ol>${references}</ol></section>
+      <a href="https://taaweel.snapkodex.com/forum">Visit the Taaweel forum</a></article>`;
+  }
   return `<article class="autoblog-article"><div class="article-category">${e(a.category)}</div><h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage, 'cover-image')}<aside class="quick-answer"><div class="content-label">Quick answer</div><p class="direct-answer">${e(a.directAnswer)}</p></aside>${summary}<nav class="article-toc" aria-label="Table of contents"><h2>In this article</h2><ol>${toc}</ol></nav>${a.sections.map((s, sectionIndex) => `<section><h2 id="${e(id(s.heading) || `section-${sectionIndex + 1}`)}">${e(s.heading)}</h2>${figure(s.image)}${s.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(s.bullets)}${s.subsections.map((sub, subIndex) => `<section class="article-subsection"><h3 id="${e(id(sub.heading) || `subsection-${sectionIndex + 1}-${subIndex + 1}`)}">${e(sub.heading)}</h3>${sub.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(sub.bullets)}</section>`).join('')}</section>`).join('')}${table}<section class="article-faqs"><h2>Frequently asked questions</h2>${a.faqs.map(f => `<details open><summary>${e(f.question)}</summary><p>${e(f.answer)}</p></details>`).join('')}</section><section class="related-resources"><h2>Related resources</h2><ul>${a.internalLinks.filter(l => httpUrl(l.url)).map(l => `<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('')}</ul></section><section class="article-references"><h2>References</h2><ol>${references}</ol></section><aside class="author-profile"><h2>About ${e(a.authorBio.name)}</h2><p>${e(a.authorBio.bio)}</p></aside><aside class="article-cta"><h2>${e(a.callToAction.heading)}</h2><p>${e(a.callToAction.description)}</p><a href="${e(a.callToAction.url)}">${e(a.callToAction.label)}</a></aside></article>`;
 }
 export function emptyArticle(title = '') {

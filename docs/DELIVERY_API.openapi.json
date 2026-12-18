@@ -54,6 +54,20 @@
               "minimum": 0,
               "default": 0
             }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "description": "Select published blog posts, News analyses or both. A slug outside the selected channel returns 404.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "blog",
+                "news",
+                "all"
+              ],
+              "default": "blog"
+            }
           }
         ],
         "responses": {
@@ -145,6 +159,20 @@
             "required": true,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "channel",
+            "in": "query",
+            "description": "Select published blog posts, News analyses or both. A slug outside the selected channel returns 404.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "blog",
+                "news",
+                "all"
+              ],
+              "default": "all"
             }
           }
         ],
@@ -553,6 +581,34 @@
           "html": {
             "type": "string",
             "description": "Article HTML fragment, including title and images; CSS and page metadata are provided by the receiving website."
+          },
+          "news": {
+            "type": "object",
+            "description": "Present on News analyses only. Internal evidence excerpts and review data stay private.",
+            "properties": {
+              "desk": {
+                "type": "string"
+              },
+              "checkedAt": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "corrections": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "date": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "note": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
           }
         },
         "required": [

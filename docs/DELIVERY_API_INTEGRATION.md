@@ -22,6 +22,12 @@ Create these two routes on your website:
 | `/blog` | Paginated article cards | Article listing |
 | `/blog/{slug}` | One complete article | Article details |
 
+### Optional News channel
+
+The list defaults to `channel=blog`. Use `?channel=news` on the list and slug endpoints for a dedicated News section, or `?channel=all` to combine channels. Slug lookups default to both channels. Pagination and totals apply to the selected channel. A slug outside the selected channel returns 404.
+
+On Taaweel, serve News at `/news` and `/news/{slug}`. For example, request `GET /api/v1/sites/{siteId}/articles/{slug}?channel=news` from your backend. News records include `news.desk`, `news.checkedAt` and `news.corrections`. Display the AI disclosure, verification note, citations and dated corrections when rendering from fields. The HTML fragment already includes them. See [Newsroom setup](TAAWEEL_KNOWLEDGE_NEWS.md).
+
 ## 2. Get your website ID and delivery key
 
 1. In AutoBlog Studio, open **Websites** and select the website you are integrating.

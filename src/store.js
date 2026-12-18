@@ -25,7 +25,7 @@ export class Store {
       const [[lock]] = await connection.execute('SELECT GET_LOCK(?, 30) AS acquired', [name]);
       if (!lock.acquired) throw new Error('Another schema migration is running.');
       await connection.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)) ENGINE=InnoDB');
-      for (const [version, file] of [[1, '001_initial.sql'], [2, '002_website_knowledge.sql'], [3, '003_social_posts.sql'], [4, '004_social_destinations.sql'], [5, '005_relay_credentials.sql'], [6, '006_editorial_imports.sql']]) {
+      for (const [version, file] of [[1, '001_initial.sql'], [2, '002_website_knowledge.sql'], [3, '003_social_posts.sql'], [4, '004_social_destinations.sql'], [5, '005_relay_credentials.sql'], [6, '006_editorial_imports.sql'], [7, '007_knowledge_engine.sql']]) {
         const [applied] = await connection.execute('SELECT version FROM schema_migrations WHERE version=?', [version]);
         if (!applied.length) {
           const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
@@ -37,8 +37,8 @@ export class Store {
     } finally { await connection.execute('SELECT RELEASE_LOCK(?)', [name]).catch(() => {}); connection.release(); }
   }
   async assertSchema() {
-    const rows = await this.query('SELECT version FROM schema_migrations WHERE version IN (2,3,4,5,6)');
-    if (rows.length !== 5) throw Object.assign(new Error('Run npm run db:migrate before starting the application.'), { code: 'SCHEMA_MIGRATION_REQUIRED' });
+    const rows = await this.query('SELECT version FROM schema_migrations WHERE version IN (2,3,4,5,6,7)');
+    if (rows.length !== 6) throw Object.assign(new Error('Run npm run db:migrate before starting the application.'), { code: 'SCHEMA_MIGRATION_REQUIRED' });
   }
   async prepareSchema({ migrate = false, migrationDatabase, log = console.log, onPhase = () => {} } = {}) {
     onPhase('Checking database schema');
@@ -117,9 +117,11 @@ export class Store {
   }
   async all(kind) { return (await this.query(`SELECT workspace_id AS workspace,${kind === 'site' ? 'id' : 'site_id'} AS site,payload FROM ${this.table(kind)} ORDER BY created_at,id`)).map(r => ({ workspace: r.workspace, site: r.site, value: parse(r.payload) })); }
   async findDeliverySite(site, keyHash) { const row = (await this.query('SELECT workspace_id AS workspace,payload FROM websites WHERE id=? AND api_key_hash=?', [site, keyHash]))[0]; return row ? { workspace: row.workspace, value: parse(row.payload) } : null; }
-  async published(workspace, site, { slug, offset = 0, limit = 20 } = {}) {
+  async published(workspace, site, { slug, channel, offset = 0, limit = 20 } = {}) {
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw Object.assign(new Error('Invalid pagination.'), { status: 400 });
-    const where = "workspace_id=? AND site_id=? AND status='published'";
+    let where = "workspace_id=? AND site_id=? AND status='published'";
+    if (channel==='news') where+=" AND JSON_EXTRACT(payload,'$.news') IS NOT NULL";
+    if (channel==='blog') where+=" AND JSON_EXTRACT(payload,'$.news') IS NULL";
     if (slug) { const rows = await this.query(`SELECT payload FROM articles WHERE ${where} AND slug=?`, [workspace, site, slug]); return rows[0] ? parse(rows[0].payload) : null; }
     const rows = await this.query(`SELECT payload FROM articles WHERE ${where} ORDER BY published_at DESC,id DESC LIMIT ${limit} OFFSET ${offset}`, [workspace, site]);
     const [count] = await this.query(`SELECT COUNT(*) AS total FROM articles WHERE ${where}`, [workspace, site]);

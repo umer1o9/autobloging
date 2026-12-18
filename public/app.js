@@ -1,5 +1,5 @@
 const app = document.querySelector('#app'), modal = document.querySelector('#modal');
-const pagePaths = { automation: '/automation', overview: '/overview', websites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', activity: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing' };
+const pagePaths = { automation: '/automation', overview: '/overview', websites: '/websites', topics: '/topics', review: '/articles', calendar: '/calendar', activity: '/activity', api: '/delivery-api', mcp: '/mcp-connection', relay: '/relay-publishing', explore:'/knowledge', newsroom:'/newsroom' };
 function routeFromPath(path = typeof location === 'undefined' ? '/' : location.pathname) {
   const article = path.match(/^\/articles\/([^/]+)$/);
   if (article) return { page: 'article', articleId: decodeURIComponent(article[1]) };
@@ -123,7 +123,7 @@ function authScreen() {
   app.innerHTML = `<div class="auth"><section class="auth-story">${studioLogo}<p class="brand-credit">${studioCredit}</p><h1>Good content.<br>Every website.<br>One workspace.</h1><p>Move from a promising idea to a reviewed article, then deliver it to any website through one simple API.</p><div class="auth-flow"><div>01 &nbsp; Plan content for each website</div><div>02 &nbsp; Research, write, and review</div><div>03 &nbsp; Publish on your schedule</div></div><footer>Set your themes. Choose your review policy. Automate publishing.</footer></section><section class="auth-form"><div class="auth-form-inner"><div class="mobile-brand">${studioLogo}<p class="brand-credit">${studioCredit}</p></div><div class="eyebrow">Your content operations, together</div><h2>${register ? 'Create your workspace' : 'Welcome back'}</h2><p class="subtext">${register ? 'Start with your first website. Add more whenever you’re ready.' : 'Sign in to continue your publishing workflow.'}</p><form id="auth-form">${register ? field('Workspace name', 'name', '', 'text', 'required placeholder="e.g. Acme content team" maxlength="100"') : ''}${field('Email address', 'email', '', 'email', 'required autocomplete="email" placeholder="you@company.com"')}${field('Password', 'password', '', 'password', `required minlength="12" maxlength="256" autocomplete="${register ? 'new-password' : 'current-password'}"`)}<span class="help">At least 12 characters.</span><div id="auth-error" class="error hidden" role="alert"></div><button class="primary" type="submit">${register ? 'Create workspace →' : 'Sign in →'}</button></form><div class="auth-toggle">${register ? 'Already have a workspace?' : 'New to AutoBlog?'} ${btn('toggle-auth', register ? 'Sign in' : 'Create workspace', '', 'ghost')}</div></div></section></div>`;
 }
 async function refresh() { data = await api('/api/dashboard'); if (page === 'api') await loadDeliveryDocs(); if (filterWorkspace !== filterKey()) readViewState(); if (selectedSite && !data.sites.some(s => s.id === selectedSite)) { selectedSite = ''; syncViewUrl(); } render(); }
-function startPolling() { clearInterval(refreshTimer); refreshTimer = setInterval(async () => { if (modal.open || page === 'relay') return; try { await refresh(); } catch { /* Keep current view during temporary connection failures. */ } }, 10000); }
+function startPolling() { clearInterval(refreshTimer); refreshTimer = setInterval(async () => { if (modal.open || ['relay','newsroom','explore'].includes(page)) return; try { await refresh(); } catch { /* Keep current view during temporary connection failures. */ } }, 10000); }
 function heading(title, description, actions = '') { return `<div class="page-heading"><div><div class="eyebrow">Content operations</div><h1>${title}</h1><p class="subtext">${description}</p></div><div class="actions">${actions}</div></div>`; }
 function empty(icon, title, description, action = '') { return `<div class="empty"><div class="empty-icon">${icon}</div><h3>${title}</h3><p>${description}</p>${action}</div>`; }
 function articleTable(articles) {
@@ -152,9 +152,9 @@ function analyticsDashboard() {
     return `${parts.find(part => part.type === 'year')?.value}-${parts.find(part => part.type === 'month')?.value}`;
   };
   const siteRows = sites.map(site => {
-    const records = articles.filter(article => article.siteId === site.id), currentMonth = monthKey(new Date(), site.timezone);
+    const records = articles.filter(article => !article.news && article.siteId === site.id), currentMonth = monthKey(new Date(), site.timezone);
     const done = records.filter(article => article.status === 'published' && monthKey(article.publishedAt, site.timezone) === currentMonth).length;
-    const working = jobs.filter(job => job.siteId === site.id && ['queued', 'running'].includes(job.status)).length;
+    const working = jobs.filter(job => !job.news && job.siteId === site.id && ['queued', 'running'].includes(job.status)).length;
     const target = Math.max(1, site.monthlyVolume), percent = Math.min(100, Math.round(done / target * 100));
     return `<div class="site-progress"><div><strong>${e(site.name)}</strong><span>${done} this month · ${records.length} total · ${working} active</span></div><div class="progress-track" role="img" aria-label="${e(site.name)} published ${done} of monthly target ${target}"><span style="width:${percent}%"></span></div><small>${percent}% of monthly target (${done}/${target})</small></div>`;
   }).join('');
@@ -178,7 +178,7 @@ function dailySummary(site, jobs) {
   if (!daily) return '';
   const day = new Intl.DateTimeFormat('sv-SE', { timeZone: site.timezone });
   const today = day.format(new Date());
-  const published = data.articles.filter(a => a.siteId === site.id && a.status === 'published' && a.publishedAt && day.format(new Date(a.publishedAt)) === today);
+  const published = data.articles.filter(a => !a.news && a.siteId === site.id && a.status === 'published' && a.publishedAt && day.format(new Date(a.publishedAt)) === today);
   const latest = jobs.filter(j => j.status === 'failed').sort((a,b) => b.createdAt.localeCompare(a.createdAt))[0];
   return `<p><strong>Today · ${published.length} published · goal 3</strong><br>${e(daily.times.join(' · '))} · ${e(site.timezone)}</p>
     <p class="help">Missed slot recovery ${daily.recover ? 'on · previous two days' : 'off'}</p>
@@ -190,8 +190,8 @@ function automationPage() {
     `<section class="panel"><div class="panel-body"><h2>Your automatic flow</h2><div class="workflow">${['Inspect website', 'Find topic', 'Google research', 'Write & check', 'Publish to API'].map((label, i) => `${i ? '<span class="arrow">→</span>' : ''}<div class="workflow-step"><b>${i + 1}</b>${label}</div>`).join('')}</div><p class="subtext">The studio inspects the website, avoids existing topics, researches reliable sources with Google, writes the article, checks every required rule, and publishes it automatically. Optional themes can guide topic selection but are never required.</p><p class="help">The Node.js server must stay running. Your website must connect to the Delivery API to display articles.</p></div></section>
     <div class="notice ${data.provider.ready ? '' : 'warning'}"><div><strong>${data.provider.ready ? 'AI is ready' : 'One-time setup: add your Gemini API key'}</strong>${data.provider.ready ? `Research: ${e(data.provider.models.research)} · Writing: ${e(data.provider.models.writing)} · Repair fallback: ${e(data.provider.models.repair)}` : 'In the project .env file, set GEMINI_API_KEY and ALLOW_PAID_GENERATION=true, then restart the server. Flash-Lite is selected by default. Keep your key private.'}</div></div>` +
     (sites.length ? `<div class="site-grid">${sites.map(site => {
-      const config = site.automation || {}, jobs = data.jobs.filter(j => j.siteId === site.id), active = jobs.find(j => ['queued', 'running'].includes(j.status));
-      const review = data.articles.filter(a => a.siteId === site.id && ['draft', 'rejected'].includes(a.status) && (config.mode !== 'automatic' || a.automationGenerated)).length;
+      const config = site.automation || {}, jobs = data.jobs.filter(j => !j.news && j.siteId === site.id), active = jobs.find(j => ['queued', 'running'].includes(j.status));
+      const review = data.articles.filter(a => !a.news && a.siteId === site.id && ['draft', 'rejected'].includes(a.status) && (config.mode !== 'automatic' || a.automationGenerated)).length;
       return `<section class="panel site-card"><div class="eyebrow">${config.enabled ? 'AUTOMATION ON' : 'AUTOMATION PAUSED'}</div><h3>${e(site.name)}</h3>${dailySummary(site, jobs)}<p class="subtext">${site.monthlyVolume} articles / month · ${usd(site.monthlyBudgetCents)} monthly reservation limit</p><p><strong>${e(active ? `Working: ${active.stage}` : config.message || 'Ready to inspect the website and choose a topic.')}</strong></p><p class="help">${config.mode === 'automatic' ? 'Hands-off publishing is enabled. Articles publish only after research and all structural checks pass.' : 'One human approval, then automatic publication.'}</p>${review ? `<p>${review} automated article(s) awaiting attention. ${btn('nav-review', 'Open articles')}</p>` : ''}<div class="actions">${btn('automation-settings', config.enabled ? 'Change settings' : 'Set up / Resume', site.id, 'primary')}${config.enabled ? btn('automation-run', 'Run now', site.id, 'primary') + btn('automation-pause', 'Pause', site.id) : ''}${btn('site', 'Website settings', site.id)}</div>${config.enabled ? '<p class="help">Each click queues one article. Monthly limits, budget, and review capacity apply.</p>' : ''}</section>`;
     }).join('')}</div>` : `<section class="panel">${empty('▷', 'Add your first website', 'Set its audience, links, volume and budget, then start automation.', btn('site', 'Add website', '', 'primary'))}</section>`) +
     `<p class="help">Daily schedules continue after failed jobs. Interval schedules wait for you to inspect Activity and resume. Budget reservations limit job admission; actual Google charges are not yet reconciled or hard-capped by this app.</p>`;
@@ -358,7 +358,7 @@ function websites() {
   return heading('Websites', 'Your connected websites and article calendar.', btn('site', '+ Add website', '', 'primary')) + (!data.sites.length ? `<section class="panel">${empty('⌘', 'Connect your first website', 'Add its URL to start planning articles.', btn('site', 'Add a website', '', 'primary'))}</section>` : `<section class="panel">${summary}</section>${site ? knowledgePanel(site) : ''}${monthCalendar()}`);
 }
 function topicsPage() {
-  const topics = filtered(data.topics);
+  const topics = filtered(data.topics).filter(t=>!t.news);
   return heading('Topic queue', 'Turn audience questions into an organized editorial plan.', btn('topic', '+ Add topic', '', 'primary')) + `<section class="panel">${topics.length ? `<div class="table-wrap"><table><thead><tr><th>Topic / brief</th><th>Website</th><th>Priority</th><th>Status</th><th>Next step</th></tr></thead><tbody>${topics.map(t => `<tr><td class="row-title">${e(t.title)}<small>${e(t.group)}${t.brief ? ` · ${e(t.brief.slice(0, 85))}` : ''}</small></td><td>${e(siteName(t.siteId))}</td><td>${['', 'High', 'Normal', 'Low'][t.priority]}</td><td>${badge(t.status)}</td><td><div class="actions">${t.articleId ? btn('edit-article', 'Review draft', t.articleId) : t.status === 'generating' ? '<span class="muted">Processing…</span>' : btn('manual', 'Write manually', t.id) + btn('generate', t.status === 'failed' ? 'Retry AI' : 'Generate with AI', t.id, 'primary')}</div></td></tr>`).join('')}</tbody></table></div>` : empty('≡', 'Make room for your next idea', 'Add a question, a short brief, and the website it belongs to.', btn('topic', 'Create first topic', '', 'primary'))}</section>`;
 }
 function calendarEntries() {
@@ -520,11 +520,91 @@ function downloadArticle(article, site) {
   link.href = url; link.download = `${article.content.slug || 'article'}.doc`;
   document.body.appendChild(link); link.click(); link.remove(); URL.revokeObjectURL(url);
 }
+
+let deskState;
+function deskSite() {
+  return data.sites.find(s=>s.url?.startsWith('https://taaweel.snapkodex.com/') && (!selectedSite || selectedSite===s.id));
+}
+function deskPage() {
+  const site=deskSite();
+  const header=page==='explore'
+    ? heading('Knowledge explorer','Find source passages, inspect incoming links and plan a new article.',site?btn('knowledge','Sync and inspect',site.id):'')
+    : heading('Newsroom','Investigate an event, review the evidence and schedule one analysis with three perspectives.',site?btn('news-new','+ Investigate an event',site.id,'primary'):'');
+  return header+(site?'<div id="desk-content" class="desk" aria-live="polite">Loading Taaweel…</div>':empty('◎','Choose Taaweel','Select the Taaweel website from the workspace menu.'));
+}
+const resourceLink=(url,title)=>`<a href="${e(url)}" target="_blank" rel="noopener noreferrer">${e(title)}</a>`;
+async function loadDesk(query='') {
+  const node=document.getElementById('desk-content'), site=deskSite(), view=page;
+  if (!node || !site) return;
+  const state={id:site.id};
+  deskState=state;
+  try {
+    const result=await api(`/api/sites/${site.id}/${view}?q=${encodeURIComponent(query)}`);
+    if (state!==deskState || !node.isConnected) return;
+    Object.assign(state,result);
+    node.innerHTML=view==='explore'?knowledgeExplorer(result,query):newsroomView(site,result);
+  } catch(error) { node.textContent=error.message; }
+}
+function knowledgeExplorer({groups,passages,opportunities,capabilities},query) {
+  const total=key=>groups.reduce((sum,row)=>sum+Number(row[key]||0),0).toLocaleString();
+  return `<section class="panel"><div class="panel-head"><h2>Taaweel · public index</h2><span>${total('indexed')} readable · ${total('discovered')} discovered · ${total('failed')} unavailable</span></div>
+    <form id="desk-search" class="actions"><input name="query" aria-label="Find passages" placeholder="Try qalb, mercy or counting rules" maxlength="500" value="${e(query)}"><button class="primary" type="submit">Find passages</button></form>
+    ${query && !passages.length?'<p>No matching indexed passages yet.</p>':''}
+    ${passages.map(p=>`<details><summary>${e(p.title)} · ${e(p.score)}</summary>${resourceLink(p.url,p.url)}<p>${e(p.text)}</p></details>`).join('')}
+    <details><summary>Coverage by topic cluster</summary>${groups.map(g=>`<p>${e(g.cluster)} · ${Number(g.indexed)} of ${Number(g.discovered)} indexed</p>`).join('')}</details>
+    <details><summary>How the writer chooses links</summary>${capabilities.map(c=>`<p>${resourceLink(c.url,c.cluster)} · ${e(c.action)} · ${c.gated?'sign-in action only':e(c.role)}</p>`).join('')}</details></section>
+    <section class="panel"><h2>Content opportunities</h2><p class="help">Incoming links count indexed pages. Review the suggested angle before adding it to the queue.</p>
+    ${opportunities.map((o,i)=>`<div class="desk-row"><div><strong>${resourceLink(o.url,o.title||o.url)}</strong><p class="help">${e(o.cluster)} · ${o.inbound} incoming · ${o.covered?'similar article exists':'check coverage'}</p>
+      <p>${e(o.angle)}</p><small>${e(o.headings.join(' · '))}</small></div>${btn('plan-source','Plan article',i)}</div>`).join('')||'<p>Sync website knowledge to discover article ideas.</p>'}</section>`;
+}
+function newsroomView(site,{dailyTime,leads=[],feeds=[],checkedAt,errors=[],voices}) {
+  const articles=data.articles.filter(a=>a.news && a.siteId===site.id);
+  const jobs=data.jobs.filter(j=>j.news && j.siteId===site.id && j.status!=='completed');
+  return `<section class="panel"><div class="panel-head"><h2>Editorial review · ${e(site.name)}</h2>${btn('desk-refresh','Refresh')}</div>
+    <p class="help">Human approval is required. Your blog schedule stays unchanged.</p>
+    <details><summary>${dailyTime?'Daily News release · '+e(dailyTime)+' · '+e(site.timezone):'Manual scheduling · Set a daily News release'}</summary>
+    <form id="release-form" data-id="${e(site.id)}">${field('Daily News release in '+e(site.timezone),'time',dailyTime||'','time')}
+    <p class="help">After this time the worker releases one article approved within the last 24 hours, unless News already has a release today. Leave blank to schedule stories manually.</p>
+    <button type="submit">Save release time</button></form></details>
+    ${jobs.map(job=>`<div class="desk-row"><div>${badge(job.status)} ${e(data.topics.find(t=>t.id===job.topicId)?.title)}<p>${e(job.error||job.stage)}</p></div><div class="actions">${btn('job','Evidence and job',job.id)}${job.status==='failed'?btn('news-retry','Revise sources',job.id):''}</div></div>`).join('')}
+    ${articles.map(a=>`<div class="desk-row"><div>${badge(a.status)} ${e(a.title)}</div>${btn('edit-article',a.status==='published'?'View or correct':'Review story',a.id)}</div>`).join('')}
+    ${!articles.length && !jobs.length?'<p>No news stories yet. Start with an event or choose a feed item below.</p>':''}</section>
+    <section class="panel"><div class="panel-head"><h2>News discovery</h2><div class="actions">${btn('news-feeds','Manage feeds')}${feeds.length?btn('news-scan','Check now'):''}</div></div>
+    <p class="help">${feeds.length} feeds · ${checkedAt?'Last checked '+e(new Date(checkedAt).toLocaleString()):'Add public RSS or Atom feeds for hourly checks.'} No paid jobs start from a feed alone.</p>
+    ${errors.map(url=>`<p>Could not read ${e(url)}</p>`).join('')}
+    ${leads.map((l,i)=>`<div class="desk-row"><div>${resourceLink(l.url,l.title)}<div class="help">${e(l.date?.slice(0,10))} · ${1+l.alternates.length} source links</div></div>${btn('news-lead','Investigate',i)}</div>`).join('')}</section>
+    <section class="panel"><h2>Editorial voices</h2>${voices.map(v=>`<details><summary>${e(v.name)}</summary><p>${e(v.brief)}</p></details>`).join('')}</section>`;
+}
+function investigate({title='',desk='',sources=''}={}) {
+  openDialog('Investigate an event',`<form id="news-form" data-id="${e(deskState.id)}">${field('Event title','title',title,'text','required maxlength="200"')}
+    <label>News desk<select name="desk">${deskState.desks.map(d=>`<option ${desk===d?'selected':''}>${e(d)}</option>`).join('')}</select></label>
+    <p>Use public HTML sources. Include independent reports, the Qur’an with translator and a named tafsir. Check the edition and grading for any hadith.</p>
+    <pre>report | https://…\nreport | https://…\nquran | https://… | 49:6 and translator\ntafsir | https://… | Scholar and edition</pre>
+    ${area('Evidence sources','sources',sources,'One per line. Other types include official and hadith. Use up to 10 links.')}
+    <p class="help">Queues a paid fact check and three independent writing calls if evidence checks pass. One job allowance is reserved. Charges may differ.</p>
+    <div class="dialog-foot">${btn('close','Cancel')}<button class="primary" type="submit">Queue investigation</button></div></form>`);
+}
+function newsEditor(article,published) {
+  const {news,content}=article;
+  const citation=entry=>`<p>${resourceLink(news.sources[entry.id-1].url,'['+entry.id+'] '+news.sources[entry.id-1].title)} · ${e(news.sources[entry.id-1].record)}<br>“${e(entry.quote)}” ${e(entry.note)}</p>`;
+  return `<details open><summary>Evidence review · ${e(news.desk)}</summary>
+    <p>These are machine assessments. Check original reporting, independence and religious context before approval.</p>
+    ${news.packet.claims.map(c=>`<section>${badge(c.status)} ${e(c.text)}${c.evidence.map(citation).join('')}</section>`).join('')}
+    <strong>Religious references</strong>${news.packet.scriptural.map(citation).join('')}</details>
+    <form id="article-fields"><fieldset ${published?'disabled':''}>
+    ${field('Headline','news-title',content.title)}${field('URL slug','news-slug',content.slug)}
+    ${area('Summary','news-excerpt',content.excerpt)}${area('Search description','news-meta',content.metaDescription)}
+    ${content.sections.map((s,i)=>`<h3>${['Report','Burhān','Hikmah','Basīrah','Verification'][i]}</h3>${field('Heading','news-heading-'+i,s.heading)}${area('Paragraphs','news-body-'+i,s.paragraphs.join('\n\n'),'Separate paragraphs with a blank line. Keep [ref:1] citation markers.') }`).join('')}
+    ${news.correctionRequired?area('Public correction note','news-correction','','Explain what changed and why. At least 10 characters.'):''}</fieldset></form>`;
+}
+
+
 function render() {
-  const pages = [['automation', '▷', 'Automation'], ['overview', '◫', 'Overview'], ['websites', '⌘', 'Websites'], ['topics', '≡', 'Topic queue'], ['review', '▤', 'Article library'], ['calendar', '▦', 'Calendar'], ['relay', '↗', 'Relay publishing'], ['activity', '↻', 'Activity'], ['api', '⤴', 'Delivery API'], ['mcp', '⌘', 'MCP connection']];
-  const views = { automation: automationPage, overview, websites, topics: topicsPage, review: () => heading('Article library', 'Review the evidence, refine the draft, and approve the exact version you read.') + `<section class="panel">${articleTable(filtered(data.articles))}</section>`, calendar, relay: relayPublishing, activity: jobsPage, api: integration, mcp: mcpIntegration, article: fullArticleView };
+  const pages = [['automation', '▷', 'Automation'], ['overview', '◫', 'Overview'], ['websites', '⌘', 'Websites'], ['topics', '≡', 'Topic queue'], ['review', '▤', 'Article library'], ['calendar', '▦', 'Calendar'], ['explore','◎','Knowledge'], ['newsroom','◩','Newsroom'], ['relay', '↗', 'Relay publishing'], ['activity', '↻', 'Activity'], ['api', '⤴', 'Delivery API'], ['mcp', '⌘', 'MCP connection']];
+  const views = { automation: automationPage, overview, websites, topics: topicsPage, review: () => heading('Article library', 'Review the evidence, refine the draft, and approve the exact version you read.') + `<section class="panel">${articleTable(filtered(data.articles))}</section>`, calendar, explore:deskPage, newsroom:deskPage, relay: relayPublishing, activity: jobsPage, api: integration, mcp: mcpIntegration, article: fullArticleView };
   const pageLabel = page === 'article' ? 'Full article' : pages.find(item => item[0] === page)?.[2];
   app.innerHTML = `<div class="shell"><aside class="sidebar">${studioLogo}<p class="brand-credit">${studioCredit}</p><div class="workspace-label">WORKSPACE</div><div class="workspace-card">${e(data.user.name)}<small>Multi-website publishing</small></div><nav>${pages.map(([id, icon, label]) => `<button data-action="nav-${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon">${icon}</span>${label}${id === 'review' && data.articles.filter(a => a.status === 'draft').length ? `<span class="nav-count">${data.articles.filter(a => a.status === 'draft').length}</span>` : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-badge"><span class="dot"></span> Local development · v0.2</div>${btn('logout', 'Sign out', '', 'ghost')}</div></aside><main class="main"><header class="topbar"><div>Workspace &nbsp; / &nbsp; ${e(pageLabel || '')}</div><div class="topbar-right"><select id="site-filter" aria-label="Filter by website"><option value="">All websites</option>${data.sites.map(s => `<option value="${s.id}" ${selectedSite === s.id ? 'selected' : ''}>${e(s.name)}</option>`).join('')}</select><div class="avatar" title="${e(data.user.email)}">${e(data.user.name.slice(0, 2).toUpperCase())}</div></div></header><div class="content ${page === 'article' ? 'reader-layout' : ''}">${views[page]() }</div></main></div>`;
+  if (['explore','newsroom'].includes(page)) void loadDesk();
 }
 const websiteSuggestionFields = ['audience', 'brandVoice', 'imageStyle', 'approvedLinks'];
 const websiteSuggestionState = new WeakMap();
@@ -604,10 +684,11 @@ function topicDialog() {
 async function articleDialog(id) {
   const { article } = await api(`/api/articles/${id}`); editingArticle = article;
   const report = article.validation, published = article.status === 'published';
-  openDialog('Article review', `<p class="subtext">${e(siteName(article.siteId))} · Revision ${article.revision} · ${badge(article.status)}</p><div class="validation"><strong>${report.valid ? '✓ Structural checks pass' : `${report.errors.length} checks need attention`} · ${report.bodyWords} body words · ${report.score}/100 structure score</strong>${report.errors.length ? `<ul>${report.errors.map(x => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${report.warnings.map(w => `<p>${e(w)}</p>`).join('')}<span class="help">Formatting checks cannot verify factual accuracy. Review each source and its evidence before approval.</span></div>${article.rejectionReason ? `<div class="notice warning">${e(article.rejectionReason)}</div>` : ''}<div class="editor-layout"><div><label>Article editor</label><span class="help">Save to refresh the preview and checks. Saving changes clears approval and scheduling.</span>${articleEditor(article.content, published)}${published ? '' : btn('save-article', 'Save & validate', article.id, 'primary')}${article.research ? `<details><summary>Research memo and sources</summary><pre>${e(article.research.memo)}</pre><ul>${article.research.sources.map(s => `<li><a href="${e(s.url)}" target="_blank" rel="noopener noreferrer">${e(s.title)}</a>${s.kind === 'first_party' ? ' · Taaweel source' : ''}</li>`).join('')}</ul></details>` : ''}</div><div><label>Reader preview · last saved revision</label><div class="preview">${article.html}</div></div></div><div class="dialog-foot">${btn('view-article', 'View full page', article.id, 'primary')}${['draft', 'rejected'].includes(article.status) ? btn('reject', 'Reject with reason', article.id) + btn('approve', 'Review & approve', article.id, 'primary') : ''}${['approved', 'scheduled'].includes(article.status) ? btn('reject', 'Return for changes', article.id) + btn('schedule', 'Schedule publication', article.id, 'primary') : ''}${published ? btn('unpublish', 'Unpublish', article.id, 'danger') : ''}${btn('close', 'Close')}</div>`, true);
+  openDialog('Article review', `<p class="subtext">${e(siteName(article.siteId))} · Revision ${article.revision} · ${badge(article.status)}</p><div class="validation"><strong>${report.valid ? '✓ Structural checks pass' : `${report.errors.length} checks need attention`} · ${report.bodyWords} body words · ${report.score}/100 structure score</strong>${report.errors.length ? `<ul>${report.errors.map(x => `<li>${e(x)}</li>`).join('')}</ul>` : ''}${report.warnings.map(w => `<p>${e(w)}</p>`).join('')}<span class="help">Formatting checks cannot verify factual accuracy. Review each source and its evidence before approval.</span></div>${article.rejectionReason ? `<div class="notice warning">${e(article.rejectionReason)}</div>` : ''}<div class="editor-layout"><div><label>Article editor</label><span class="help">Save to refresh the preview and checks. Saving changes clears approval and scheduling.</span>${article.news ? newsEditor(article,published) : articleEditor(article.content, published)}${published ? '' : btn('save-article', 'Save & validate', article.id, 'primary')}${article.research ? `<details><summary>Research memo and sources</summary><pre>${e(article.research.memo)}</pre><ul>${article.research.sources.map(s => `<li><a href="${e(s.url)}" target="_blank" rel="noopener noreferrer">${e(s.title)}</a>${s.kind === 'first_party' ? ' · Taaweel source' : ''}</li>`).join('')}</ul></details>` : ''}</div><div><label>Reader preview · last saved revision</label><div class="preview">${article.html}</div></div></div><div class="dialog-foot">${btn('view-article', 'View full page', article.id, 'primary')}${['draft', 'rejected'].includes(article.status) ? btn('reject', 'Reject with reason', article.id) + btn('approve', 'Review & approve', article.id, 'primary') : ''}${['approved', 'scheduled'].includes(article.status) ? btn('reject', 'Return for changes', article.id) + btn('schedule', 'Schedule publication', article.id, 'primary') : ''}${published ? btn('unpublish', 'Unpublish', article.id, 'danger') : ''}${btn('close', 'Close')}</div>`, true);
 }
 function articleEditor(content, published) {
-  const site = data.sites.find(s => s.id === editingArticle.siteId);
+  const record = data.sites.find(s => s.id === editingArticle.siteId);
+  const site = {...record, approvedLinks:[...record.approvedLinks,...(editingArticle.contextLinks||[]).filter(l=>!l.gated)]};
   const summary = content.visualSummary || { steps: [] }, author = content.authorBio || {}, cta = content.callToAction || {};
   return `<form id="article-fields"><fieldset ${published ? 'disabled' : ''}>${field('Title', 'article-title', content.title)}${field('URL slug', 'article-slug', content.slug)}<div class="form-grid"><div>${field('Category', 'article-category', content.category)}</div><div>${field('Author attribution', 'article-author', content.author)}</div></div>${area('Quick answer', 'article-answer', content.directAnswer, 'Displayed in a highlighted answer block near the top of the article.')}<details open><summary>Cover image</summary>${imageFields(content.coverImage, 'cover', 'Cover image', 'cover', 0, published)}</details><details open><summary>Article sections and subsections</summary><div id="section-fields">${content.sections.map((s, i) => sectionFields(s, i, published)).join('')}</div>${published ? '' : btn('add-section', '+ Add section')}</details><details open><summary>Visual step summary</summary>${field('Summary title', 'visual-summary-title', summary.title)}${area('Summary description', 'visual-summary-description', summary.description)}${area('Steps (one per line: title | description)', 'visual-summary-steps', (summary.steps || []).map(step => `${step.title} | ${step.description}`).join('\n'))}${field('Summary caption', 'visual-summary-caption', summary.caption)}</details><details><summary>Search metadata</summary>${area('Excerpt', 'article-excerpt', content.excerpt)}${area(new URL(site.url).hostname === 'taaweel.snapkodex.com' ? 'Meta description' : 'Meta description (150–160 characters)', 'article-description', content.metaDescription)}${field('Primary keyword', 'article-keyword', content.primaryKeyword)}${field('Search intent', 'article-intent', content.searchIntent)}${field('Tags, separated by commas', 'article-tags', content.tags.join(', '))}</details><details><summary>Comparison table</summary>${field('Table title', 'article-table-title', content.table.title)}${area('Table introduction', 'article-table-intro', content.table.intro)}${field('Column headings, separated by |', 'article-headers', content.table.headers.join(' | '))}${area('Table rows (one row per line, separate columns with |)', 'article-rows', content.table.rows.map(r => r.join(' | ')).join('\n'))}</details><details><summary>Frequently asked questions</summary><div id="faq-fields">${content.faqs.map((f, i) => faqFields(f, i)).join('')}</div>${published ? '' : btn('add-faq', '+ Add FAQ')}</details><details open><summary>Sources and evidence</summary><div id="source-fields">${content.references.map((r, i) => sourceFields(r, i)).join('')}</div>${published ? '' : btn('add-source', '+ Add source')}</details><details open><summary>Approved internal links</summary>${site.approvedLinks.length ? site.approvedLinks.map((l, i) => `<label><input type="checkbox" name="internal-link" value="${i}" ${content.internalLinks.some(x => x.url === l.url) ? 'checked' : ''}>${e(l.title)}${l.service ? ' · Service' : ''}<span class="help">${e(l.url)}</span></label>`).join('') : '<p class="help">Add approved links in Website settings first.</p>'}</details><details open><summary>Author profile</summary>${field('Profile name', 'author-bio-name', author.name)}${area('Author biography', 'author-bio-text', author.bio, 'Use verified or neutral information. Do not invent credentials or experience.')}</details><details open><summary>Closing call to action</summary>${field('CTA heading', 'cta-heading', cta.heading)}${area('CTA description', 'cta-description', cta.description)}${field('CTA button label', 'cta-label', cta.label)}${field('CTA approved URL', 'cta-url', cta.url, 'url', 'placeholder="https://…"')}</details></fieldset></form>`;
 }
@@ -618,7 +699,10 @@ function faqFields(f, i) { return `<div class="article-faq">${field(`Question ${
 function sourceFields(r, i) { return `<div class="article-source">${field(`Source ${i + 1} title`, `source-${i}-title`, r.title)}${field('Source URL', `source-${i}-url`, r.url, 'url')}${area('Which claims does this source support?', `source-${i}-evidence`, r.evidence)}</div>`; }
 function readArticleFields() {
   const value = id => document.getElementById(id).value.trim();
-  const site = data.sites.find(s => s.id === editingArticle.siteId);
+  if (editingArticle.news) return {...editingArticle.content,title:value('news-title'),slug:value('news-slug'),excerpt:value('news-excerpt'),metaDescription:value('news-meta'),
+    sections:editingArticle.content.sections.map((s,i)=>({...s,heading:value('news-heading-'+i),paragraphs:value('news-body-'+i).split(/\n\s*\n/).filter(Boolean)}))};
+  const record = data.sites.find(s => s.id === editingArticle.siteId);
+  const site = {...record, approvedLinks:[...record.approvedLinks,...(editingArticle.contextLinks||[]).filter(l=>!l.gated)]};
   const image = prefix => ({ url: value(`${prefix}-image-url`), alt: value(`${prefix}-image-alt`), caption: value(`${prefix}-image-caption`), prompt: value(`${prefix}-image-prompt`) });
   const summarySteps = value('visual-summary-steps').split('\n').filter(Boolean).map(line => { const [title, ...description] = line.split('|'); return { title: title.trim(), description: description.join('|').trim() }; });
   return { title: value('article-title'), slug: value('article-slug'), category: value('article-category'), author: value('article-author'), directAnswer: value('article-answer'), excerpt: value('article-excerpt'), metaDescription: value('article-description'), primaryKeyword: value('article-keyword'), searchIntent: value('article-intent'), tags: value('article-tags').split(',').map(s => s.trim()).filter(Boolean), coverImage: image('cover'),
@@ -627,7 +711,7 @@ function readArticleFields() {
     table: { title: value('article-table-title'), intro: value('article-table-intro'), headers: value('article-headers').split('|').map(s => s.trim()), rows: value('article-rows').split('\n').filter(Boolean).map(r => r.split('|').map(s => s.trim())) },
     faqs: [...document.querySelectorAll('.article-faq')].map((_, i) => ({ question: value(`faq-${i}-question`), answer: value(`faq-${i}-answer`) })).filter(f => f.question || f.answer),
     references: [...document.querySelectorAll('.article-source')].map((_, i) => ({ title: value(`source-${i}-title`), url: value(`source-${i}-url`), evidence: value(`source-${i}-evidence`) })).filter(r => r.title || r.url || r.evidence), authorBio: { name: value('author-bio-name'), bio: value('author-bio-text') }, callToAction: { heading: value('cta-heading'), description: value('cta-description'), label: value('cta-label'), url: value('cta-url') },
-    internalLinks: [...document.querySelectorAll('input[name=internal-link]:checked')].map(node => { const { title, url } = site.approvedLinks[Number(node.value)]; return { title, url }; }) };
+    internalLinks: [...document.querySelectorAll('input[name=internal-link]:checked')].map(node => { const { title, url } = site.approvedLinks[Number(node.value)]; return editingArticle.content.internalLinks.find(l=>l.url===url) || { title, url }; }) };
 }
 document.addEventListener('input', event => {
   if (event.target.closest('#article-fields')) editingArticle.dirty = true;
@@ -651,6 +735,23 @@ document.addEventListener('click', async event => {
   event.preventDefault(); const action = button.dataset.action, id = button.dataset.id;
   button.disabled = true;
   try {
+    if (action === 'desk-refresh') return await refresh();
+    if (action === 'news-new') { if (!deskState?.desks) throw new Error('Wait for the newsroom to finish loading.'); return investigate(); }
+    if (action === 'news-lead') {
+      const lead=deskState.leads[Number(id)];
+      return investigate({title:lead.title,sources:[lead.url,...lead.alternates].map(url=>'report | '+url).join('\n')});
+    }
+    if (action === 'news-retry') {
+      const {job}=await api('/api/jobs/'+id);
+      const topic=data.topics.find(t=>t.id===job.topicId);
+      return investigate({title:topic.title,desk:topic.group,sources:job.sources.map(s=>[s.kind,s.url,s.record].filter(Boolean).join(' | ')).join('\n')});
+    }
+    if (action === 'news-feeds') return openDialog('News discovery',`<form id="feeds-form" data-id="${e(deskState.id)}">${area('Public RSS or Atom feeds','feeds',(deskState.feeds||[]).join('\n'),'One public HTTPS URL per line, up to eight. Leave empty to stop monitoring. Do not include secrets. Saving clears old leads.')}<div class="dialog-foot"><button type="submit" class="primary">Save feeds</button></div></form>`);
+    if (action === 'news-scan') { await api('/api/sites/'+deskState.id+'/newsroom/scan','POST',{}); return await loadDesk(); }
+    if (action === 'plan-source') {
+      const item=deskState.opportunities[Number(id)];
+      return openDialog('Plan an article',`<form id="topic-form"><input type="hidden" name="siteId" value="${e(deskState.id)}"><input type="hidden" name="priority" value="2">${field('New reader question','title','','text','required minlength="5" maxlength="200"')}${field('Cluster','group',item.cluster)}${area('Brief and source','brief',item.angle+'\n'+item.url+'\n'+item.headings.join(' · '))}<button type="submit" class="primary">Add to topic queue</button></form>`);
+    }
     if (action === 'calendar-expand') {
       if (expandedDays.has(id)) expandedDays.delete(id); else expandedDays.add(id);
       syncViewUrl(false); render(); document.querySelector(`[data-action="calendar-expand"][data-id="${id}"]`)?.focus?.(); return;
@@ -703,7 +804,7 @@ document.addEventListener('click', async event => {
     if (action === 'edit-article') return await articleDialog(id);
     if (action === 'save-article') {
       const content = readArticleFields();
-      await api(`/api/articles/${id}`, 'PUT', { revision: editingArticle.revision, content }); await refresh(); await articleDialog(id); return toast('Saved. Approval and scheduling have been cleared.');
+      await api(`/api/articles/${id}`, 'PUT', { revision: editingArticle.revision, content, correction:editingArticle.news ? document.getElementById("news-correction")?.value : undefined }); await refresh(); await articleDialog(id); return toast('Saved. Approval and scheduling have been cleared.');
     }
     if (action === 'generate') { await api(`/api/topics/${id}/generate`, 'POST', {}); await refresh(); return toast('Generation queued. Follow progress in Activity.'); }
     if (action === 'key') {
@@ -754,7 +855,7 @@ document.addEventListener('click', async event => {
     if (action === 'approve') {
       if (editingArticle.dirty) throw new Error('Save your changes and review the updated preview before approval.');
       if (!editingArticle.validation.valid) throw new Error('Resolve the validation issues and save before approval.');
-      openDialog('Approve this revision', `<form id="transition-form" data-action="approve" data-id="${id}"><p>Approval applies to revision ${editingArticle.revision}. Later edits will require another review.</p><label><input type="checkbox" name="evidenceReviewed" required>I checked material claims against the listed sources, reviewed the author attribution, and found no unresolved critical issues.</label><div class="dialog-foot">${btn('close', 'Cancel')}<button class="primary" type="submit">Approve revision</button></div></form>`); return;
+      openDialog('Approve this revision', `<form id="transition-form" data-action="approve" data-id="${id}"><p>Approval applies to revision ${editingArticle.revision}. Later edits will require another review.</p><label><input type="checkbox" name="evidenceReviewed" required>I checked material claims against the listed sources, reviewed the author attribution, and found no unresolved critical issues.</label>${editingArticle.news?'<label><input type="checkbox" required name="newsReviewed">I authorize release under the News schedule and checked independent reporting, current facts, all three perspectives, exact verse wording, translator, tafsir and any hadith grading. Uncertainties are clearly marked.</label>':''}<div class="dialog-foot">${btn('close', 'Cancel')}<button class="primary" type="submit">Approve revision</button></div></form>`); return;
     }
     if (action === 'reject') return openDialog('Return article for changes', `<form id="transition-form" data-action="reject" data-id="${id}">${area('Reason for rejection', 'reason')}<div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Save rejection</button></div></form>`);
     if (action === 'schedule') { if (editingArticle.dirty) throw new Error('Save your changes and obtain approval again before scheduling.'); return openDialog('Schedule publication', `<form id="transition-form" data-action="schedule" data-id="${id}">${field('Publication date and time', 'scheduledAt', '', 'datetime-local', 'required')}<p class="help">Enter time in your browser timezone (${e(Intl.DateTimeFormat().resolvedOptions().timeZone)}). The calendar displays the website’s configured timezone. Publication makes the article available in the REST API.</p><div class="dialog-foot">${btn('close', 'Cancel')}<button type="submit" class="primary">Schedule article</button></div></form>`); }
@@ -774,6 +875,19 @@ document.addEventListener('submit', async event => {
   event.preventDefault(); const form = event.target, fields = Object.fromEntries(new FormData(form)), button = form.querySelector('button[type=submit]');
   if (button) button.disabled = true;
   try {
+    if (form.id === 'release-form') {
+      try {
+        await api('/api/sites/'+form.dataset.id+'/newsroom/schedule','PUT',fields);
+        await loadDesk(); toast('News release time saved.');
+      } catch (error) { toast(error.message); }
+      return;
+    }
+    if (form.id === 'desk-search') return await loadDesk(fields.query);
+    if (['news-form','feeds-form'].includes(form.id)) {
+      const feeds=form.id==='feeds-form';
+      await api('/api/sites/'+form.dataset.id+'/newsroom'+(feeds?'/feeds':''),feeds?'PUT':'POST',fields);
+      modal.close(); await refresh(); return toast(feeds?'Feed settings saved.':'Investigation queued for the worker.');
+    }
     if (form.id === 'auth-form') { await api(`/api/auth/${register ? 'register' : 'login'}`, 'POST', fields); await refresh(); await restoreRoute(typeof location !== 'undefined' && location.pathname === '/'); startPolling(); return; }
     if (form.id === 'automation-form') { await api(`/api/sites/${form.dataset.id}/automation`, 'POST', { enabled: true, mode: fields.mode, daily: fields.daily ? { times: [fields.slot0, fields.slot1, fields.slot2], recover: !!fields.recover } : null, themes: fields.themes.split('\n') }); modal.close(); await refresh(); return toast('Automation saved. The status card will show the next step.'); }
     if (form.id === 'relay-form') {
@@ -817,7 +931,7 @@ document.addEventListener('submit', async event => {
     }
     if (form.id === 'topic-form') { await api(`/api/sites/${fields.siteId}/topics`, 'POST', { ...fields, priority: Number(fields.priority) }); modal.close(); await refresh(); navigatePage('topics'); return toast('Topic added to the queue.'); }
     if (form.id === 'transition-form') {
-      const payload = { ...fields, revision: editingArticle.revision, evidenceReviewed: fields.evidenceReviewed === 'on' };
+      const payload = { ...fields, revision: editingArticle.revision, evidenceReviewed: fields.evidenceReviewed === 'on', newsReviewed: fields.newsReviewed === 'on' };
       if (fields.scheduledAt) payload.scheduledAt = new Date(fields.scheduledAt).toISOString();
       await api(`/api/articles/${form.dataset.id}/${form.dataset.action}`, 'POST', payload); modal.close(); await refresh(); return toast('Article updated.');
     }
