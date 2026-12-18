@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { Store } from './store.js';
 import { Domain, AppError, hash } from './domain.js';
 import { createProvider } from './provider.js';
+import { currentOrigin, recoverMedia } from './media-recovery.js';
 import { createImageProvider } from './image-provider.js';
 
 const derive = promisify(scrypt);
@@ -38,10 +39,17 @@ function allowedAdminOrigins(origin) {
   return allowed;
 }
 
-export async function createApp({ database = process.env.DATABASE_URL, origin = process.env.APP_ORIGIN || 'http://127.0.0.1:3210', provider = createProvider(), imageProvider = createImageProvider(), workers = process.env.WORKER_MODE !== 'cron', migrate = false, migrationDatabase = process.env.MIGRATION_DATABASE_URL, httpServer, reportStartup = () => {}, mcpConfig } = {}) {
+export async function createApp({ database = process.env.DATABASE_URL, origin = process.env.APP_ORIGIN || 'http://127.0.0.1:3210', provider = createProvider(), imageProvider, workers = process.env.WORKER_MODE !== 'cron', migrate = false, migrationDatabase = process.env.MIGRATION_DATABASE_URL, httpServer, reportStartup = () => {}, mcpConfig } = {}) {
   const store = new Store(database);
   try { await store.prepareSchema({ migrate, migrationDatabase, onPhase: reportStartup }); } catch (error) { await store.close(); throw error; }
+  imageProvider ??= createImageProvider(process.env, fetch, store);
   const domain = new Domain(store, provider, imageProvider), throttle = new Map(), adminOrigins = allowedAdminOrigins(origin);
+  if (migrate && URL.parse(origin)?.origin === currentOrigin) {
+    // Run independently of readiness so unavailable legacy storage cannot block the API.
+    recoverMedia(store).then(({ saved, missing, updated }) =>
+      console.log(`[media] archived=${saved} missing=${missing} updated-urls=${updated}`)
+    ).catch(error => console.error('[media] Recovery failed', error.code || 'MEDIA_RECOVERY_FAILED'));
+  }
   if (migrate && URL.parse(origin)?.hostname === 'autoblogging.snaprytr.com') {
     try {
       const { importTaaweel } = await import('./taaweel-import.js');

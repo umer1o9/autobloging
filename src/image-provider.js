@@ -1,9 +1,10 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { resolve, join } from 'node:path';
+import { join } from 'node:path';
 import { createCanvas, GlobalFonts, loadImage } from '@napi-rs/canvas';
 import sharp from 'sharp';
+import { currentOrigin, mediaDirectory, previousMediaDirectory } from './media-recovery.js';
 
 export const IMAGE_MODELS = {
   gemini: [
@@ -91,8 +92,11 @@ function decoded(data, mime) {
   return { buffer, mime: ['image/png', 'image/jpeg', 'image/webp'].includes(mime) ? mime : 'image/png' };
 }
 
-export function createImageProvider(env = process.env, request = fetch) {
-  const mediaDir = env.MEDIA_DIRECTORY ? resolve(env.MEDIA_DIRECTORY) : defaultMediaDir;
+export function createImageProvider(env = process.env, request = fetch, store) {
+  const mediaDir = mediaDirectory(env, defaultMediaDir);
+  const previous = previousMediaDirectory(mediaDir);
+  const origin = env.APP_ORIGIN || 'http://127.0.0.1:3210';
+  const mediaOrigin = URL.parse(origin)?.origin === 'https://autoblogging.snaprytr.com' ? currentOrigin : origin;
   const configured = {
     gemini: env.ALLOW_PAID_GENERATION === 'true' && !!env.GEMINI_API_KEY,
     openai: env.ALLOW_PAID_GENERATION === 'true' && !!env.OPENAI_API_KEY
@@ -139,14 +143,31 @@ export function createImageProvider(env = process.env, request = fetch) {
         }
       }
       const extension = result.mime === 'image/jpeg' ? 'jpg' : result.mime.split('/')[1];
-      await mkdir(mediaDir, { recursive: true });
       const filename = `${randomUUID()}.${extension}`;
-      await writeFile(join(mediaDir, filename), result.buffer, { flag: 'wx' });
-      return { url: new URL(`/media/${filename}`, env.APP_ORIGIN || 'http://127.0.0.1:3210').href, usage: result.usage };
+      if (store) await store.saveMedia(filename, result.buffer);
+      try {
+        await mkdir(mediaDir, { recursive: true });
+        await writeFile(join(mediaDir, filename), result.buffer, { flag: 'wx' });
+      } catch (error) {
+        if (!store) throw error;
+        console.warn('[media] Local copy unavailable. Original saved in MySQL.');
+      }
+      return { url: new URL(`/media/${filename}`, mediaOrigin).href, usage: result.usage };
     },
     async read(filename) {
       if (!/^[a-f0-9-]+\.(png|jpg|jpeg|webp)$/.test(filename)) throw safeError('Invalid media filename.');
-      return readFile(join(mediaDir, filename));
+      try { return await readFile(join(mediaDir, filename)); }
+      catch (error) {
+        if (previous) {
+          const legacy = await readFile(join(previous, filename)).catch(() => null);
+          if (legacy) return legacy;
+        }
+        if (store) {
+          const archived = await store.readMedia(filename);
+          if (archived) return archived;
+        }
+        throw error;
+      }
     }
   };
 }

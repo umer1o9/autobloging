@@ -18,6 +18,21 @@ export class Store {
     this.context = new AsyncLocalStorage();
   }
   async query(sql, values = []) { const [rows] = await (this.context.getStore() || this.pool).execute(sql, values); return rows; }
+  // Keep each statement below managed MySQL packet limits. The transaction publishes all parts together.
+  async saveMedia(filename, bytes) {
+    const chunk = 512 * 1024;
+    if (!bytes.length || bytes.length > 25 * 1024 * 1024) throw new Error('Invalid media size');
+    await this.transaction(async () => {
+      for (let start = 0; start < bytes.length; start += chunk) {
+        await this.query('INSERT INTO generated_media (filename,part,bytes) VALUES (?,?,?)',
+          [filename, start / chunk, bytes.subarray(start, start + chunk)]);
+      }
+    }, 'generated-media');
+  }
+  async readMedia(filename) {
+    const rows = await this.query('SELECT bytes FROM generated_media WHERE filename=? ORDER BY part', [filename]);
+    return rows.length ? Buffer.concat(rows.map(row => row.bytes)) : null;
+  }
   async migrate() {
     const connection = await this.pool.getConnection();
     const name = `autoblog-schema:${this.database}`.slice(0, 64);
@@ -25,7 +40,7 @@ export class Store {
       const [[lock]] = await connection.execute('SELECT GET_LOCK(?, 30) AS acquired', [name]);
       if (!lock.acquired) throw new Error('Another schema migration is running.');
       await connection.query('CREATE TABLE IF NOT EXISTS schema_migrations (version INT PRIMARY KEY, applied_at TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)) ENGINE=InnoDB');
-      for (const [version, file] of [[1, '001_initial.sql'], [2, '002_website_knowledge.sql'], [3, '003_social_posts.sql'], [4, '004_social_destinations.sql'], [5, '005_relay_credentials.sql'], [6, '006_editorial_imports.sql'], [7, '007_knowledge_engine.sql']]) {
+      for (const [version, file] of [[1, '001_initial.sql'], [2, '002_website_knowledge.sql'], [3, '003_social_posts.sql'], [4, '004_social_destinations.sql'], [5, '005_relay_credentials.sql'], [6, '006_editorial_imports.sql'], [7, '007_knowledge_engine.sql'], [8, '008_generated_media.sql']]) {
         const [applied] = await connection.execute('SELECT version FROM schema_migrations WHERE version=?', [version]);
         if (!applied.length) {
           const sql = await readFile(new URL(`../migrations/${file}`, import.meta.url), 'utf8');
@@ -37,8 +52,8 @@ export class Store {
     } finally { await connection.execute('SELECT RELEASE_LOCK(?)', [name]).catch(() => {}); connection.release(); }
   }
   async assertSchema() {
-    const rows = await this.query('SELECT version FROM schema_migrations WHERE version IN (2,3,4,5,6,7)');
-    if (rows.length !== 6) throw Object.assign(new Error('Run npm run db:migrate before starting the application.'), { code: 'SCHEMA_MIGRATION_REQUIRED' });
+    const rows = await this.query('SELECT version FROM schema_migrations WHERE version IN (2,3,4,5,6,7,8)');
+    if (rows.length !== 7) throw Object.assign(new Error('Run npm run db:migrate before starting the application.'), { code: 'SCHEMA_MIGRATION_REQUIRED' });
   }
   async prepareSchema({ migrate = false, migrationDatabase, log = console.log, onPhase = () => {} } = {}) {
     onPhase('Checking database schema');

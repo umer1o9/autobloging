@@ -15,7 +15,7 @@ try {
   log(`[worker] environment: database=configured; paidGeneration=${process.env.ALLOW_PAID_GENERATION === 'true'}; geminiKey=${!!process.env.GEMINI_API_KEY}`);
   startupPhase = 'processing queue';
   store = new Store();
-  const domain = new Domain(store, createProvider(), createImageProvider());
+  const domain = new Domain(store, createProvider(), createImageProvider(process.env, fetch, store));
   await runWorkerOnce(store, domain, log);
 } catch (error) {
   // Never print connection strings, credentials, or raw provider payloads.

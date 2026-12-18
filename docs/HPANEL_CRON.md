@@ -18,7 +18,7 @@ Hostinger supports Node.js cron jobs through Advanced → Cron Jobs. For this
 installation, using Node.js 22, enter this single command (214 characters):
 
 ```sh
-/opt/alt/alt-nodejs22/root/bin/node --env-file=/home/u664454343/domains/autoblogging.snaprytr.com/hbuilds/config/.env /home/u664454343/domains/autoblogging.snaprytr.com/hbuilds/current/nodejs/scripts/worker-once.js
+/opt/alt/alt-nodejs22/root/bin/node --env-file=/home/u664454343/domains/autoblogging.snapkodex.com/hbuilds/config/.env /home/u664454343/domains/autoblogging.snapkodex.com/hbuilds/current/nodejs/scripts/worker-once.js
 ```
 
 The paths follow Hostinger's documented active deployment and configuration
@@ -35,9 +35,7 @@ job starts on the next invocation unless another worker is busy. The scheduler
 still follows each website's article cadence and budget.
 
 Hostinger's `hbuilds/current/nodejs/` path points to the active deployment,
-so the command does not pin an obsolete version folder. The worker resolves
-media storage relative to the project, so it writes to the same `data/media/`
-as the web app. Preserve this directory across deployments separately.
+so the command does not pin an obsolete version folder. Use the same persistent `MEDIA_DIRECTORY` and database for both the worker and web app.
 
 Source: https://www.hostinger.com/support/how-to-run-cron-jobs-for-node-js-websites-at-hostinger/
 
@@ -55,4 +53,4 @@ treated as a free retry; the next owner marks interrupted jobs failed for review
 This script does not remove hosting execution-time or persistent-storage limits.
 Rotate or archive the log periodically to avoid unlimited disk usage.
 
-The worker allows 25 minutes for generation and yields before another provider call would exceed that budget. Research, validated text and completed images remain checkpointed; the next cron run resumes without consuming an error retry. Set `MEDIA_DIRECTORY=/home/u664454343/domains/autoblogging.snaprytr.com/hbuilds/media` in the environment shared by the app and cron to store images outside deployment versions. Copy existing images from `data/media/` to that directory before switching it on; the application does not relocate old files automatically.
+The worker allows 25 minutes for generation and yields before another provider call would exceed that budget. Research, validated text and completed images remain checkpointed; the next cron run resumes without consuming an error retry. Set `MEDIA_DIRECTORY=/home/u664454343/domains/autoblogging.snapkodex.com/hbuilds/media` in the environment shared by the app and cron to store images outside deployment versions. Keep that directory in file backups. The web server checks both the old and current domain media folders at startup, archives matching generated article images in MySQL and updates legacy image URLs only for verified files. To recover missing images, copy only missing originals from a backup into this directory and restart the app. Check the `[media]` log for archived, missing and updated counts. The web and worker processes must share the same database.
