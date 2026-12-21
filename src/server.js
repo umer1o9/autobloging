@@ -1,3 +1,4 @@
+import { configureDailyNews } from './daily-news.js';
 import { desks, voices } from './news.js';
 import http from 'node:http';
 import { startServer } from './startup.js';
@@ -45,6 +46,15 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
   imageProvider ??= createImageProvider(process.env, fetch, store);
   const domain = new Domain(store, provider, imageProvider), throttle = new Map(), adminOrigins = allowedAdminOrigins(origin);
   if (migrate && URL.parse(origin)?.origin === currentOrigin) {
+    try {
+      const configured=await configureDailyNews(store);
+      if (configured) {
+        const {site,workspace}=configured;
+        const reserved=await domain.reserved(workspace,site.id);
+        const slots=site.jobBudgetCents ? Math.floor((site.monthlyBudgetCents-reserved)/site.jobBudgetCents) : 0;
+        console.log(`[news] start=${site.newsroom.automatic.start} time=${site.newsroom.dailyTime} PKT feeds=${site.newsroom.feeds.length} provider=${provider.ready} paused=${site.generationPaused||site.publicationPaused} budget-slots=${slots}`);
+      }
+    } catch (error) { console.error('[news] Configuration failed',error.code||'CHECK_SITE'); }
     // Run independently of readiness so unavailable legacy storage cannot block the API.
     recoverMedia(store).then(({ saved, missing, updated }) =>
       console.log(`[media] archived=${saved} missing=${missing} updated-urls=${updated}`)
@@ -272,6 +282,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
     const tick = async () => {
       if (closing || !store.workerActive || activeTick) return;
       activeTick = (async () => {
+        await domain.publishDue(new Date(),true);
         await domain.syncWebsites(message => console.log(message));
         await domain.automate();
         await domain.publishDue();

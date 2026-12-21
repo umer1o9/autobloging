@@ -557,20 +557,20 @@ function knowledgeExplorer({groups,passages,opportunities,capabilities},query) {
     ${opportunities.map((o,i)=>`<div class="desk-row"><div><strong>${resourceLink(o.url,o.title||o.url)}</strong><p class="help">${e(o.cluster)} · ${o.inbound} incoming · ${o.covered?'similar article exists':'check coverage'}</p>
       <p>${e(o.angle)}</p><small>${e(o.headings.join(' · '))}</small></div>${btn('plan-source','Plan article',i)}</div>`).join('')||'<p>Sync website knowledge to discover article ideas.</p>'}</section>`;
 }
-function newsroomView(site,{dailyTime,leads=[],feeds=[],checkedAt,errors=[],voices}) {
+function newsroomView(site,{dailyTime,automatic,dailyStatus,leads=[],feeds=[],checkedAt,errors=[],voices}) {
   const articles=data.articles.filter(a=>a.news && a.siteId===site.id);
   const jobs=data.jobs.filter(j=>j.news && j.siteId===site.id && j.status!=='completed');
   return `<section class="panel"><div class="panel-head"><h2>Editorial review · ${e(site.name)}</h2>${btn('desk-refresh','Refresh')}</div>
-    <p class="help">Human approval is required. Your blog schedule stays unchanged.</p>
+    <p class="help">${automatic ? (dailyTime ? 'Daily News · automatic from '+e(automatic.start)+' · '+e(dailyTime)+' PKT. Research starts at noon. Only verified stories are released. '+e(dailyStatus||'') : 'Daily News automation paused.') : 'Human approval is required.'} Your blog schedule stays unchanged.</p>
     <details><summary>${dailyTime?'Daily News release · '+e(dailyTime)+' · '+e(site.timezone):'Manual scheduling · Set a daily News release'}</summary>
     <form id="release-form" data-id="${e(site.id)}">${field('Daily News release in '+e(site.timezone),'time',dailyTime||'','time')}
-    <p class="help">After this time the worker releases one article approved within the last 24 hours, unless News already has a release today. Leave blank to schedule stories manually.</p>
+    <p class="help">${automatic?'Daily stories require two independent reports and a final evidence check. Manual drafts still need approval.':'After this time the worker releases one article approved within the last 24 hours, unless News already has a release today.'} Leave blank to schedule stories manually.</p>
     <button type="submit">Save release time</button></form></details>
     ${jobs.map(job=>`<div class="desk-row"><div>${badge(job.status)} ${e(data.topics.find(t=>t.id===job.topicId)?.title)}<p>${e(job.error||job.stage)}</p></div><div class="actions">${btn('job','Evidence and job',job.id)}${job.status==='failed'?btn('news-retry','Revise sources',job.id):''}</div></div>`).join('')}
     ${articles.map(a=>`<div class="desk-row"><div>${badge(a.status)} ${e(a.title)}</div>${btn('edit-article',a.status==='published'?'View or correct':'Review story',a.id)}</div>`).join('')}
     ${!articles.length && !jobs.length?'<p>No news stories yet. Start with an event or choose a feed item below.</p>':''}</section>
     <section class="panel"><div class="panel-head"><h2>News discovery</h2><div class="actions">${btn('news-feeds','Manage feeds')}${feeds.length?btn('news-scan','Check now'):''}</div></div>
-    <p class="help">${feeds.length} feeds · ${checkedAt?'Last checked '+e(new Date(checkedAt).toLocaleString()):'Add public RSS or Atom feeds for hourly checks.'} No paid jobs start from a feed alone.</p>
+    <p class="help">${feeds.length} feeds · ${checkedAt?'Last checked '+e(new Date(checkedAt).toLocaleString()):'Add public RSS or Atom feeds for hourly checks.'} ${automatic && dailyTime ? 'Up to four daily attempts within the existing shared budget.' : 'No paid jobs start from a feed alone.'}</p>
     ${errors.map(url=>`<p>Could not read ${e(url)}</p>`).join('')}
     ${leads.map((l,i)=>`<div class="desk-row"><div>${resourceLink(l.url,l.title)}<div class="help">${e(l.date?.slice(0,10))} · ${1+l.alternates.length} source links</div></div>${btn('news-lead','Investigate',i)}</div>`).join('')}</section>
     <section class="panel"><h2>Editorial voices</h2>${voices.map(v=>`<details><summary>${e(v.name)}</summary><p>${e(v.brief)}</p></details>`).join('')}</section>`;

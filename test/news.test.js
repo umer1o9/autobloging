@@ -1,3 +1,4 @@
+import { configureDailyNews, taaweelId, feeds, candidates, chooseStory } from '../src/daily-news.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testDatabase } from './mysql-helper.js';
@@ -176,4 +177,84 @@ test('RSS monitoring uses saved feeds, deduplicates and never queues paid calls'
 test('a verse cannot point to an adjacent verse or impossible verse number',()=>{
   assert.throws(()=>parseSources(lines.replace('49:6','1:8')),/verse number/);
   assert.throws(()=>parseSources(lines.replace('text.example.com/49/6','taaweel.snapkodex.com/quran/al-hujurat/5')),/verse number/);
+});
+
+
+async function automaticSetup(t, verdict='pass') {
+  t.mock.timers.enable({apis:['Date'],now:Date.parse('2026-12-22T07:00:00Z')});
+  const {domain,store,site,calls}=await setup(t);
+  const w='workspace';
+  await store.put('site',w,taaweelId,{...site,id:taaweelId});
+  await configureDailyNews(store);
+  const news=domain.news;
+  const original=domain.provider.newsCall;
+  domain.provider.newsCall=async(prompt,shape,check)=>{
+    if (shape.independence) return {value:{independence:verdict,accuracy:'pass',context:'pass',safety:'pass',freshness:'pass'},usage:{model:'test'}};
+    return original(prompt,shape,check);
+  };
+  const titles=['Observatory discovers distant planet near bright star','Distant planet discovered by observatory near bright star'];
+  news.fetch=async url=>{
+    const feed=feeds.findIndex(f=>f[0]===url);
+    if (feed!==-1) {
+      const item=feed<2?'<item><title>'+titles[feed]+'</title><link>https://'+feeds[feed][1]+'/science</link><pubDate>Tue, 22 Dec 2026 05:00:00 GMT</pubDate></item>':'';
+      return {status:200,body:Buffer.from('<rss><channel>'+item+'</channel></rss>')};
+    }
+    const index=url.includes('bbc.co.uk')?0:url.includes('theguardian')?1:url.includes('taaweel')?2:3;
+    return {type:'text/html',status:200,body:Buffer.from('<article>'+documents[index].text.repeat(6)+'</article>')};
+  };
+  return {domain,store,news,w,calls};
+}
+
+test('Taaweel daily News starts Dec 22 and delivers one verified release at 19:00 PKT without a human approval',async t=>{
+  const {domain,store,news,w,calls}=await automaticSetup(t);
+  await news.scan(w,taaweelId);
+  const site=await news.site(w,taaweelId);
+  assert.equal(site.newsroom.feeds.length,8);
+  assert.equal(candidates(site.newsroom.items,new Date()).length,1);
+  assert.equal(candidates(site.newsroom.items,new Date('2026-12-25')).length,0);
+  assert.ok(chooseStory(site,[],[],new Date()));
+  await news.prepareDaily(w,site,new Date('2026-12-21T14:00:00Z'));
+  await news.prepareDaily(w,site,new Date('2026-12-22T06:59:00Z'));
+  assert.equal((await store.list('job',w,taaweelId)).length,0);
+  await news.monitor();
+  await news.prepareDaily(w,site);
+  const jobs=await store.list('job',w,taaweelId);
+  assert.equal(jobs.length,1);
+  await domain.runJob(w,jobs[0].id);
+  const done=await store.get('job',w,jobs[0].id);
+  assert.equal(done.status,'completed',done.error);
+  assert.equal(done.usage.length,5);
+  assert.equal(calls.length,4);
+  assert.equal((await domain.publishDue(new Date('2026-12-22T13:59:59Z'))).published,0);
+  const at=new Date('2026-12-22T14:00:00Z');
+  const results=await Promise.all([domain.publishDue(at,true),domain.publishDue(at)]);
+  assert.equal(results.reduce((n,x)=>n+x.published,0),1);
+  const article=await store.get('article',w,done.articleId);
+  assert.equal(article.publishedAt,at.toISOString());
+  assert.equal(article.approvalMethod,'automated-news-checks');
+  assert.ok(!article.reviewedBy);
+  const {key}=await domain.rotateKey(w,taaweelId);
+  assert.equal((await domain.delivered(taaweelId,key,null,{channel:'news'})).total,1);
+  assert.equal((await domain.delivered(taaweelId,key,null,{channel:'blog'})).total,0);
+  assert.equal((await domain.publishDue(at)).published,0);
+});
+test('an automated final check failure cannot release a story',async t=>{
+  const {domain,store,news,w}=await automaticSetup(t,'fail');
+  await news.monitor();
+  const [job]=await store.list('job',w,taaweelId);
+  await domain.runJob(w,job.id);
+  assert.match((await store.get('job',w,job.id)).error,/Final source/);
+  assert.equal((await domain.publishDue(new Date('2026-12-22T14:00:00Z'))).published,0);
+  assert.deepEqual(await store.list('article',w,taaweelId),[]);
+});
+test('manual pause persists across restarts and a stale automated story never rolls over',async t=>{
+  const {domain,store,news,w}=await automaticSetup(t);
+  await news.monitor();
+  const [job]=await store.list('job',w,taaweelId);
+  await domain.runJob(w,job.id);
+  await news.schedule(w,taaweelId,'');
+  assert.equal((await configureDailyNews(store)).site.newsroom.dailyTime,'');
+  assert.equal((await domain.publishDue(new Date('2026-12-22T14:00:00Z'))).published,0);
+  await news.schedule(w,taaweelId,'19:00');
+  assert.equal((await domain.publishDue(new Date('2026-12-23T14:00:00Z'))).published,0);
 });

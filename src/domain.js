@@ -1,3 +1,4 @@
+import { automaticRelease } from './daily-news.js';
 import { Newsroom, validateNews } from './news.js';
 import { dailyPlan, localClock, dayOffset, defaultTimes } from './daily.js';
 import { randomUUID, randomBytes, createHash } from 'node:crypto';
@@ -396,24 +397,30 @@ export class Domain {
       return article;
     }, workspace));
   }
-  async publishDue(at = new Date()) {
-    await this.news.scheduleApproved(at);
+  async publishDue(at = new Date(), automaticNewsOnly = false) {
+    await this.news.scheduleApproved(at, automaticNewsOnly);
     let count = 0;
     for (const { workspace, value: candidate } of await this.store.dueArticles(at.toISOString())) {
+      if (automaticNewsOnly && !candidate.news?.day) continue;
       count += await this.store.transaction(async () => {
         const article = await this.need('article', workspace, candidate.id);
         if (article.status !== 'scheduled' || !article.scheduledAt || new Date(article.scheduledAt) > at) return 0;
         const site = await this.need('site', workspace, article.siteId);
         const validation = reviewArticle(article,site);
-        if (article.news && (!article.reviewedBy || article.news.reviewedRevision!==article.revision || article.approvedRevision!==article.revision)) return 0;
-        if (site.publicationPaused || !(article.approvedRevision === article.revision || (site.automation?.enabled && site.automation.mode === 'automatic' && article.automaticRevision === article.revision)) || (article.automationScheduled && !site.automation?.enabled) || !validation.valid || validation.score < 85) return 0;
+        const dailyNews = article.news && automaticRelease(article,site,at);
+        if (automaticNewsOnly && !dailyNews) return 0;
+        if (article.news && !dailyNews && (!article.reviewedBy || article.news.reviewedRevision!==article.revision || article.approvedRevision!==article.revision)) return 0;
+        if (site.publicationPaused || !(dailyNews || article.approvedRevision === article.revision || (site.automation?.enabled && site.automation.mode === 'automatic' && article.automaticRevision === article.revision)) || (article.automationScheduled && !site.automation?.enabled) || !validation.valid || validation.score < 85) return 0;
         if (article.automationScheduled && article.dailySlot && site.automation?.daily) {
           const others = await this.store.list('article', workspace, site.id);
           if (others.some(a => !a.news && a.status === 'published' && (a.dailySlot === article.dailySlot || at - Date.parse(a.publishedAt) < 3600000))) return 0;
         }
         const published = { ...article, status: 'published', publishedAt: at.toISOString() };
         await this.store.put('article', workspace, article.siteId, published);
-        await this.social.prepare(workspace, site, published, true);
+        if (dailyNews) {
+          site.newsroom.dailyStatus='Published '+article.news.day;
+          await this.store.put('site',workspace,site.id,site);
+        } else await this.social.prepare(workspace, site, published, true);
         await this.store.audit(workspace, article.siteId, 'article.published', article.id);
         return 1;
       }, workspace);

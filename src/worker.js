@@ -3,6 +3,8 @@ import { timedOperation } from './timing.js';
 export async function runWorkerOnce(store, domain, log = console.log) {
   const time = (label, operation) => timedOperation(log, `[worker] ${label}`, operation);
   await time('schema check', () => store.assertSchema());
+  // Publication uses workspace transactions, so a long generation pass cannot block the release minute.
+  if (domain.news) await time('daily News release', () => domain.publishDue(new Date(), true));
   if (!await time('worker lock', () => store.acquireWorker())) {
     log('Skipped: another worker owns the database lock.');
     return { skipped: true, processed: 0 };

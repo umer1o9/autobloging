@@ -25,7 +25,15 @@ The original Markdown export retains its 200-page limit. The additional MySQL in
 
 The engine ranks candidates with MySQL full-text search, linked pages, Arabic and English vocabulary, headings, concept labels and locally computed word vectors. It reuses unchanged passages. It spends no paid embedding calls. A saved map of 114 surahs and 6,236 verse locations helps find exact URLs. A URL alone supplies no quoted evidence. The writer gets a short catalog and a passage budget of about 12,000 characters. Public content must be readable as HTML and pass crawl checks. Client-rendered pages may need server-rendered text.
 
-## Investigate an event
+## Daily automatic News on Taaweel
+
+The production Taaweel site uses a separate daily News schedule starting December 22, 2026. Newsroom shows the current status. Clear the release time to pause automatic research and publication. The one-time setup preserves later pauses, time changes and feed edits. The default release time is 19:00 Asia/Karachi. Keep the worker running every minute.
+
+From noon PKT the worker matches reports published in the past 36 hours from different outlets in the configured allowlist in `src/daily-news.js`. It checks that both sources are readable before queuing work. The source check, three perspectives and final editorial check use up to five model calls per attempt. There are at most four automatic job reservations per day, shared with the existing website budget. Retries select another event after at least 15 minutes. Reservations are not provider billing caps.
+
+Only a verified, unedited daily revision can publish without a person. The checks compare cited passages against downloaded sources and ask the model to assess independence, accuracy, recency, interpretation and safety. These checks can miss errors. A same-day scheduled or published News item fills the slot. A delayed worker may publish later that day. Failed checks, exhausted budgets or an unavailable provider can leave the day empty. Daily automated News goes to the website only. Manual drafts retain both review confirmations.
+
+## Investigate an event manually
 
 Under **Newsroom**, choose **Investigate an event** or **Manage feeds**. Add up to eight public HTTPS RSS or Atom feeds, one per line. The worker checks enabled feeds approximately hourly, groups similar headlines and keeps up to 60 leads. A lead alone does not start a paid investigation. Select a desk and provide 4–10 public HTML sources. Replace each placeholder below with real source details.
 
