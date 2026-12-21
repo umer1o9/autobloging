@@ -84,3 +84,18 @@ export function automaticRelease(article,site,at) {
     article.news?.day===clock.slice(0,10) && article.news.finalCheck===true &&
     article.approvalMethod==='automated-news-checks' && article.automaticRevision===article.revision && article.revision===1;
 }
+
+// Public monitoring returns a coarse state only. No site settings, drafts, balances or provider data.
+export async function newsReadiness(domain,at=new Date()) {
+  const [row]=await domain.store.query('SELECT workspace_id FROM websites WHERE id=?',[taaweelId]);
+  if (!row) return 'unavailable';
+  const site=await domain.store.get('site',row.workspace_id,taaweelId);
+  if (!site || !enabled(site) || site.newsroom.dailyTime!=='19:00' || site.generationPaused ||
+      site.publicationPaused || !domain.provider.ready || !domain.provider.newsCall) return 'unavailable';
+  const room=site.newsroom;
+  if (!room.checkedAt || !(at-Date.parse(room.checkedAt)<2*3600000)) return 'waiting_for_scan';
+  if (!room.items?.length || !candidates(room.items,at).length) return 'waiting_for_reports';
+  if (room.preparedDay!==pkt(at).slice(0,10) && (!site.jobBudgetCents ||
+      await domain.reserved(row.workspace_id,site.id)+site.jobBudgetCents>site.monthlyBudgetCents)) return 'unavailable';
+  return 'ready';
+}

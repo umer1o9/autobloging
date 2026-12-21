@@ -1,4 +1,4 @@
-import { configureDailyNews } from './daily-news.js';
+import { configureDailyNews, newsReadiness } from './daily-news.js';
 import { desks, voices } from './news.js';
 import http from 'node:http';
 import { startServer } from './startup.js';
@@ -84,6 +84,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
   }
   const cookie = value => `ab_session=${value}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${value ? 604800 : 0}${origin.startsWith('https:') ? '; Secure' : ''}`;
   reportStartup('Preparing HTTP routes');
+  let newsHealth;
   const handle = async (req, res) => {
     const requestId = randomUUID();
     const isRunRequest = req.method === 'POST' && /^\/api\/sites\/[^/]+\/automation\/run(?:\?|$)/.test(req.url);
@@ -104,6 +105,13 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
       if (!['GET', 'HEAD'].includes(method)) {
         if (req.headers.origin && !adminOrigins.has(req.headers.origin)) throw new AppError(403, 'Cross-origin administration is not allowed.');
         if (req.headers['x-autoblog-client'] !== 'admin') throw new AppError(403, 'Admin request header required.');
+      }
+      if (path === '/health/news' && method === 'GET') {
+        if (!newsHealth || Date.now()>=newsHealth.until) {
+          newsHealth={until:Date.now()+30000,result:newsReadiness(domain).catch(()=>'unavailable')};
+        }
+        const status=await newsHealth.result;
+        return send(res,status==='ready'?200:503,{status});
       }
       if (path === '/health' && method === 'GET') { await store.query('SELECT 1'); return send(res, 200, { status: 'ok' }); }
       const media = path.match(/^\/media\/([a-f0-9-]+\.(png|jpg|jpeg|webp))$/);

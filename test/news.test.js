@@ -1,4 +1,4 @@
-import { configureDailyNews, taaweelId, feeds, candidates, chooseStory } from '../src/daily-news.js';
+import { newsReadiness, configureDailyNews, taaweelId, feeds, candidates, chooseStory } from '../src/daily-news.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { testDatabase } from './mysql-helper.js';
@@ -207,7 +207,9 @@ async function automaticSetup(t, verdict='pass') {
 
 test('Taaweel daily News starts Dec 22 and delivers one verified release at 19:00 PKT without a human approval',async t=>{
   const {domain,store,news,w,calls}=await automaticSetup(t);
+  assert.equal(await newsReadiness(domain),'waiting_for_scan');
   await news.scan(w,taaweelId);
+  assert.equal(await newsReadiness(domain),'ready');
   const site=await news.site(w,taaweelId);
   assert.equal(site.newsroom.feeds.length,8);
   assert.equal(candidates(site.newsroom.items,new Date()).length,1);
@@ -254,6 +256,7 @@ test('manual pause persists across restarts and a stale automated story never ro
   await domain.runJob(w,job.id);
   await news.schedule(w,taaweelId,'');
   assert.equal((await configureDailyNews(store)).site.newsroom.dailyTime,'');
+  assert.equal(await newsReadiness(domain),'unavailable');
   assert.equal((await domain.publishDue(new Date('2026-12-22T14:00:00Z'))).published,0);
   await news.schedule(w,taaweelId,'19:00');
   assert.equal((await domain.publishDue(new Date('2026-12-23T14:00:00Z'))).published,0);
