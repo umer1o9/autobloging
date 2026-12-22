@@ -1,3 +1,4 @@
+import { recordedFailure } from './generation-failure.js';
 // Calendar keys use the website's wall clock. Repeated DST hours share one slot.
 export function localClock(timeZone) {
   const formatter = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
@@ -32,7 +33,7 @@ export function dailyPlan(site, articles, jobs, at) {
   for (const job of jobs) {
     if (!job.dailySlot) continue;
     if (['queued', 'running'].includes(job.status)) occupied.add(job.dailySlot);
-    if (job.rewriteBlocked || (job.rewriteOf && job.status === 'failed')) occupied.add(job.dailySlot);
+    if (job.rewriteBlocked || (job.status === 'failed' && (job.rewriteOf || recordedFailure(job)?.retryable === false))) occupied.add(job.dailySlot);
     if (job.status === 'failed') failures.set(job.dailySlot, (failures.get(job.dailySlot) || 0) + 1);
   }
   const ahead = clock(at.getTime() + 3600000);

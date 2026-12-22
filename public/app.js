@@ -384,6 +384,22 @@ function calendarSocialBadge(platform, label, icon, connected, published) {
     html: `<span class="calendar-social-badge calendar-${platform}${connected ? ' is-connected' : ''}" title="${status}" aria-hidden="true">${icon}${published ? `<span class="calendar-social-check calendar-${platform}-check">✓</span>` : ''}</span>`,
   };
 }
+function generationFailureTag(record, article = false) {
+  if (article) return record.status === 'rejected' ? {label:'Editorial rejection', reason:record.rejectionReason || 'No rejection reason recorded.'} : null;
+  if (record.status !== 'failed' && !(record.status === 'queued' && record.error)) return null;
+  const failure = record.failure || {};
+  const labels = {duplicate:'Duplicate topic', editorial:'Editorial rejection', rejection:'Editorial rejection', validation:'Validation failed', provider:'Provider error', interrupted:'Worker interrupted', technical:'Technical failure', unknown:'Needs review'};
+  const codes = {duplicate:'Duplicate topic', editorial_rejection:'Editorial rejection', draft_validation:'Draft validation rejected', discovery_format:'Discovery format error', provider_timeout:'Provider timeout', provider_temporary:'Temporary provider error', interrupted:'Worker interrupted', unknown:'Needs review'};
+  const label = codes[failure.code] || labels[failure.category] || (failure.category ? String(failure.category).replaceAll('_',' ') : 'Needs review');
+  const message = failure.message || record.error || 'No failure reason recorded.';
+  const detail = Array.isArray(failure.details) ? failure.details.find(item => typeof item === 'string' && item !== message) : '';
+  const reason = detail ? message + ' · ' + detail : message;
+  return {label,reason,retryable:failure.retryable};
+}
+function generationFailureMarkup(record, article = false) {
+  const failure = generationFailureTag(record, article);
+  return failure ? `<span class="badge failed failure-tag" title="${e(failure.reason)}">${e(failure.label)}</span><small class="failure-tag-reason">${e(failure.reason)}</small>` : '';
+}
 function calendarEntryCard(entry) {
   const isArticle = entry.kind === 'article';
   const site = data.sites.find(site => site.id === entry.siteId);
@@ -398,6 +414,7 @@ function calendarEntryCard(entry) {
     title="${e(entry.title)}" aria-label="${isArticle ? 'View article' : 'View job details'}: ${e(entry.title)}; ${e(entry.status)}; ${e(siteName(entry.siteId))}${socialStatus}">
     <span class="calendar-entry-title">${e(entry.title)}</span>
     <span class="calendar-entry-status-row"><span class="calendar-entry-meta">${e(entry.status)}${isArticle ? '' : ' · ' + e(entry.stage)}</span>${socialIcons}</span>
+    ${generationFailureMarkup(entry,isArticle)}
     ${!selectedSite ? `<span class="calendar-entry-site">${e(siteName(entry.siteId))}</span>` : ''}
     <span class="calendar-entry-action">${isArticle ? 'View article →' : 'View job details →'}</span>
   </button>`;
@@ -418,10 +435,11 @@ function monthCalendar() {
 function calendar() { return heading('Publishing calendar', 'Browse articles and generation progress by date.') + monthCalendar(); }
 function jobsPage() {
   const jobs = filtered(data.jobs);
-  return heading('Generation activity', 'Follow research, writing, validation, and failures for each job.') + `<div class="notice warning"><div><strong>Reservations are not actual charges</strong>Job allowances stay reserved for the month, including failed attempts. Billing reconciliation and provider-enforced spend caps are not implemented in this local milestone.</div></div><section class="panel">${jobs.length ? `<div class="table-wrap"><table><thead><tr><th>Topic</th><th>Stage</th><th>Status</th><th>Date &amp; time</th><th>Last message</th><th>Reserved</th><th></th></tr></thead><tbody>${jobs.map(j => `<tr><td class="row-title">${e(data.topics.find(t => t.id === j.topicId)?.title)}<small>${e(siteName(j.siteId))}</small></td><td>${e(j.stage)}</td><td>${badge(j.status)}</td><td>${activityTime(j)}</td><td>${e(j.error || (j.retryAt ? `Next retry: ${new Date(j.retryAt).toLocaleString()}` : 'No error'))}</td><td>${usd(j.reservedCents)}</td><td>${btn('job', 'Details', j.id)}</td></tr>`).join('')}</tbody></table></div>` : empty('↻', 'No generation jobs yet', 'AI jobs appear here after you configure a provider and generate a topic.')}</section>`;
+  return heading('Generation activity', 'Follow research, writing, validation, and failures for each job.') + `<div class="notice warning"><div><strong>Reservations are not actual charges</strong>Job allowances stay reserved for the month, including failed attempts. Billing reconciliation and provider-enforced spend caps are not implemented in this local milestone.</div></div><section class="panel">${jobs.length ? `<div class="table-wrap"><table><thead><tr><th>Topic</th><th>Stage</th><th>Status</th><th>Date &amp; time</th><th>Last message</th><th>Reserved</th><th></th></tr></thead><tbody>${jobs.map(j => `<tr><td class="row-title">${e(data.topics.find(t => t.id === j.topicId)?.title)}<small>${e(siteName(j.siteId))}</small></td><td>${e(j.stage)}</td><td>${badge(j.status)}</td><td>${activityTime(j)}</td><td>${generationFailureMarkup(j) || e(j.error || (j.retryAt ? `Next retry: ${new Date(j.retryAt).toLocaleString()}` : 'No error'))}</td><td>${usd(j.reservedCents)}</td><td>${btn('job', 'Details', j.id)}</td></tr>`).join('')}</tbody></table></div>` : empty('↻', 'No generation jobs yet', 'AI jobs appear here after you configure a provider and generate a topic.')}</section>`;
 }
 function failureDetails(job) {
-  const issues = [...new Set([job.providerError?.message, ...(job.validation?.errors || []), job.lastWritingError].filter(Boolean))];
+  const details = Array.isArray(job.failure?.details) ? job.failure.details : typeof job.failure?.details === 'string' ? [job.failure.details] : [];
+  const issues = [...new Set([...details, job.finalReview?.reason, job.providerError?.message, ...(job.validation?.errors || []), job.lastWritingError].filter(issue => typeof issue === 'string' && issue))];
   return issues.length ? `<strong>Recorded issues</strong><ul>${issues.map(issue => `<li>${e(issue)}</li>`).join('')}</ul>` : '';
 }
 function generationDetails(job) {
@@ -429,10 +447,11 @@ function generationDetails(job) {
     (job.status === 'failed' ? 'No error message was recorded for this job.' : '');
   const summary = message ? `<section class="error generation-error" aria-labelledby="generation-error-title">
     <h3 id="generation-error-title">${job.status === 'failed' ? 'Article generation failed' : 'Latest generation error'}</h3>
-    <p>${e(message)}</p>${failureDetails(job)}
+    <p>${e(message)}</p>${generationFailureMarkup(job)}${job.failure && typeof job.failure.retryable === 'boolean' ? `<p>${job.failure.retryable ? 'Technical failure: eligible for a controlled retry.' : 'Not eligible for automatic retry; review the reason.'}</p>` : ''}${failureDetails(job)}
     ${job.retryAt ? `<p>Retry due · ${e(new Date(job.retryAt).toLocaleString())}</p>` : ''}
     ${job.rewriteId ? '<p>A fresh job was queued for this topic. See Activity for its progress.</p>' : ''}
     ${job.stage ? `<p>Stage · ${e(job.stage)}</p>` : ''}
+    ${job.status === 'failed' && job.failure?.retryable && !job.rewriteId && !job.news ? `<div class="actions">${btn('retry-technical','Retry technical failure',job.id,'primary')}</div>` : ''}
   </section>` : '';
   return openDialog('Generation details', `${summary}<h3>Job response</h3><pre>${e(JSON.stringify(job, null, 2))}</pre>`, true);
 }
@@ -851,6 +870,7 @@ document.addEventListener('click', async event => {
       await navigator.clipboard.writeText(post.text);
       return toast('Caption copied.');
     }
+    if (action === 'retry-technical') { await api(`/api/jobs/${id}/retry-technical`,'POST',{}); if(modal.open) modal.close(); await refresh(); return toast('Eligible technical failure queued for retry.'); }
     if (action === 'job') { const { job } = await api(`/api/jobs/${id}`); return generationDetails(job); }
     if (action === 'approve') {
       if (editingArticle.dirty) throw new Error('Save your changes and review the updated preview before approval.');

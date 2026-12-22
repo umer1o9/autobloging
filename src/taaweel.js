@@ -90,9 +90,9 @@ export function linkingPlan(site, knowledge) {
   for (const page of knowledge?.passages || []) {
     const info = classify(page.url);
     if (!info || info.gated || !page.title || (!knowledge.requestedUrls?.includes(page.url) && page.score < .08)) continue;
-    links.set(page.url, { url: page.url, title: page.title.slice(0,160), ...info, context: page.text.slice(0,240) });
+    if (!links.has(page.url)) links.set(page.url, { url: page.url, title: page.title.slice(0,160), ...info, context: page.text.slice(0,240) });
   }
-  return [...links.values()].filter(link => !site.approvedLinks.some(a => a.url === link.url));
+  return [...links.values()];
 }
 export const linkPolicy = 'Use specific contextual anchors in paragraphs. Link exact verses for context, concepts for terms, ontology for relationships, search for discovery, numerics for counting, docs for workflows, papers for original research. Treat Insights and News as perspectives and Forum only as discussion, never factual authority. Prefer deep links over section roots. Use at most one optional gated action, only as a clearly marked sign-in CTA for an appropriate task. Never claim that you accessed private content. Avoid forced promotion, circular links and anchor repetition.';
 

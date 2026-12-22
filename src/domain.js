@@ -1,3 +1,4 @@
+import { generationFailure, recordedFailure } from './generation-failure.js';
 import { automaticRelease } from './daily-news.js';
 import { Newsroom, validateNews } from './news.js';
 import { dailyPlan, localClock, dayOffset, defaultTimes } from './daily.js';
@@ -17,8 +18,13 @@ const now = () => new Date().toISOString();
 const int = (v, min, max, name) => { requireValue(Number.isInteger(v) && v >= min && v <= max, `${name} must be between ${min} and ${max}.`); return v; };
 const money = (v, name) => { requireValue(Number.isFinite(v) && v >= 0 && v <= 100000, `${name} must be a non-negative USD amount.`); return Math.round(v * 100); };
 function validationSite(site, article) {
-  return isTaaweel(site.url) && article.contextLinks
-    ? {...site, approvedLinks:[...site.approvedLinks,...article.contextLinks]} : site;
+  if (!isTaaweel(site.url) || !article.contextLinks) return site;
+  const links=new Map(site.approvedLinks.map(link=>[link.url,link]));
+  for (const link of article.contextLinks) {
+    const approved=links.get(link.url);
+    links.set(link.url,{...approved,...link,title:approved?.title || link.title});
+  }
+  return {...site,approvedLinks:[...links.values()]};
 }
 function reviewArticle(article,site) {
   if (article.news) return validateNews(article.content,article.news);
@@ -192,7 +198,7 @@ export class Domain {
             requireValue(slot, plan.next ? 'Next available slot · ' + plan.next.replace('T', ' ') + ' ' + site.timezone : 'Daily slots accounted for.', 409);
           }
           requireValue(plan || options.force || !config.nextRunAt || new Date(config.nextRunAt) <= at, `Next article: ${config.nextRunAt}`, 409);
-          const legacy = slot && jobs.find(j => j.dailySlot === slot && j.status === 'failed' && !j.rewriteId);
+          const legacy = slot && jobs.find(j => j.dailySlot === slot && j.status === 'failed' && !j.rewriteId && recordedFailure(j)?.retryable);
           let topic = legacy ? await this.need('topic', workspace, legacy.topicId) : (await this.store.list('topic', workspace, site.id)).filter(t => !t.news && t.status === 'queued' && !t.articleId)
             .sort((a, b) => a.priority - b.priority || a.createdAt.localeCompare(b.createdAt))[0];
           if (!topic) {
@@ -463,6 +469,32 @@ export class Domain {
     }, workspace));
     return job;
   }
+  async retryTechnicalJob(workspace, id) {
+    return this.store.transaction(async () => {
+      const failed = await this.need('job', workspace, id);
+      requireValue(failed.status === 'failed' && !failed.news && !failed.rewriteId &&
+        recordedFailure(failed)?.retryable === true,
+        'Only failed, retryable technical jobs without a replacement can be rerun.', 409);
+      const siblings = (await this.store.list('job', workspace, failed.siteId)).filter(job => job.topicId === failed.topicId);
+      requireValue(!siblings.some(job => ['queued','running'].includes(job.status) ||
+        (job.id !== failed.id && job.createdAt > failed.createdAt)),
+        'This topic already has a newer or active generation attempt.', 409);
+      const fresh = await this.startGeneration(workspace, failed.topicId);
+      const topic = await this.need('topic', workspace, failed.topicId);
+      Object.assign(fresh, {
+        ...(failed.automationGenerated && {automationGenerated:true}),
+        ...(failed.dailySlot && {dailySlot:failed.dailySlot}),
+        ...(failed.fixedTitle && {fixedTitle:failed.fixedTitle}),
+        rewriteOf:failed.id,
+        stage:'queued for technical retry'
+      });
+      if (topic.autoDiscover && !topic.discoveredAt) fresh.research = null;
+      await this.store.put('job', workspace, failed.siteId, fresh);
+      await this.store.put('job', workspace, failed.siteId, { ...failed, rewriteId:fresh.id });
+      await this.store.audit(workspace, failed.siteId, 'generation.technical_retry_queued', fresh.id);
+      return fresh;
+    }, workspace);
+  }
   async runJob(workspace, id, { deadlineAt = Infinity } = {}) {
     if (this.running.has(id)) return;
     this.running.add(id);
@@ -539,7 +571,7 @@ export class Domain {
       }
       if (job.websiteKnowledge) site.knowledgeContext = knowledgeText(job.websiteKnowledge);
       const contextLinks = taaweel ? linkingPlan(site,job.websiteKnowledge) : [];
-      site.approvedLinks = [...site.approvedLinks,...contextLinks];
+      site.approvedLinks = validationSite(site,{contextLinks}).approvedLinks;
       requireValue(job.research.sources.length >= 2, 'Research returned fewer than two usable sources. Revise the topic and retry.');
       let content = job.candidate, validation = job.validation;
       const maxWritingPasses = Math.max(1, Math.min(3, Number(job.settings.maxWritingPasses) || 3));
@@ -586,6 +618,11 @@ export class Domain {
         if (validation.valid) break;
       }
       requireValue(validation?.valid, `Draft failed validation after ${maxWritingPasses} writing attempts. Inspect the job validation details; no article was approved.`);
+      // Reject duplicates before paid image calls, then recheck in the creation transaction.
+      const existingArticles = await this.store.list('article', workspace, site.id);
+      requireValue(!existingArticles.some(a => a.content.slug === content.slug), 'Generated slug already exists.');
+      if (taaweel && topic.autoDiscover)
+        requireValue(!existingArticles.some(a => similarTitle(a.content.title, content.title)), 'Another article already answers this question. Select a different angle.');
       if (site.imageGeneration?.autoGenerate && site.imageGeneration.provider !== 'none') {
         await checkpoint({ stage: 'images' });
         if (!content.coverImage?.url) { ensureTime(3 * 60000); const cover = await time('AI cover image', () => this.createImage(content, site, 'cover', 0)); content.coverImage = cover.image; await checkpoint({ candidate: content, usage: [...job.usage, { stage: 'cover image', ...cover.usage }] }); }
@@ -601,7 +638,7 @@ export class Domain {
         (await this.store.put('article', workspace, site.id, article));
         await this.social.prepare(workspace, await this.need('site', workspace, site.id), article);
         (await this.store.put('topic', workspace, site.id, { ...currentTopic, status: 'review', articleId: article.id }));
-        (await checkpoint({ status: 'completed', stage: 'review', error: null, providerError: null, articleId: article.id, completedAt: now() }));
+        (await checkpoint({ status: 'completed', stage: 'review', error: null, failure: null, providerError: null, articleId: article.id, completedAt: now() }));
         (await this.store.audit(workspace, site.id, 'generation.completed', id));
       }, workspace));
     } catch (error) {
@@ -612,22 +649,23 @@ export class Domain {
             job.usage = [...job.usage, ...(error.usages || []).map((usage, index) => ({ ...usage, stage: `${job.stage} call ${index + 1}` }))];
             job.providerDiagnostics = [...(job.providerDiagnostics || []), ...(error.diagnostics || []).map(diagnostic => ({ ...diagnostic, stage: job.stage }))];
           }
-          await this.recordFailure(workspace, job, safeMessage, error.providerError, error.workerYield);
+          await this.recordFailure(workspace, job, safeMessage, error.providerError, error.workerYield, error.failureCode || (error.retryable === true ? 'provider_temporary' : null));
         }, workspace));
       }
     } finally { this.running.delete(id); }
   }
   // Called within the workspace transaction so a slot and topic never have two active owners.
-  async recordFailure(workspace, job, message, providerError = null, yielded = false) {
+  async recordFailure(workspace, job, message, providerError = null, yielded = false, failureCode = null) {
     const site = await this.need('site', workspace, job.siteId);
     const topic = await this.need('topic', workspace, job.topicId);
     if (topic.articleId) {
       await this.store.put('job', workspace, job.siteId, { ...job, status: 'failed', completedAt: now(),
-        error: 'Topic already has an article. No retry was queued.', rewriteBlocked: true });
+        error: 'Topic already has an article. No retry was queued.', failure: generationFailure(job, 'Topic already has an article. No retry was queued.', null, 'duplicate'), rewriteBlocked: true });
       return;
     }
     const automatic = job.automationGenerated && site.automation?.enabled && site.automation.mode === 'automatic';
-    const recover = automatic && !job.rewriteOf;
+    const failure = yielded ? null : generationFailure(job, message, providerError, failureCode);
+    const recover = automatic && !job.rewriteOf && failure?.retryable;
     const retry = recover && !job.retryScheduledAt && !yielded;
     const queued = yielded || retry;
     const failedAt = now();
@@ -635,7 +673,7 @@ export class Domain {
     const saved = { ...job, status: queued ? 'queued' : 'failed',
       stage: yielded ? 'waiting for next worker pass' : retry ? 'waiting to retry in 10 minutes' : job.stage + ' failed',
       attempts: yielded ? Math.max(0, job.attempts - 1) : job.attempts,
-      error: yielded ? null : message, providerError, retryAt: null };
+      error: yielded ? null : message, failure, providerError, retryAt: null };
     if (retry) {
       saved.retryScheduledAt = failedAt;
       saved.retryAt = new Date(Date.parse(failedAt) + 600000).toISOString();

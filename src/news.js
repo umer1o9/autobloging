@@ -13,7 +13,7 @@ export const voices = [
   { name:'Basīrah', brief:'Follow a concrete human consequence over time for families, communities or future generations. Write empathetically without announcing a psychological perspective. No invented anecdotes, diagnoses or unsupported neurological claims.' }
 ];
 const clean = text => String(text || '').replace(/\s+/gu,' ').trim();
-const fail = message => { throw Object.assign(new Error(message),{status:400,safe:true}); };
+const fail = (message, failureCode = 'editorial_rejection') => { throw Object.assign(new Error(message),{status:400,safe:true,failureCode}); };
 const urlOf = value => {
   const url = crawlUrl(value);
   if (!url?.startsWith('https://') || (isTaaweel(url) && (!classify(url) || classify(url).gated))) fail('Use a public HTTPS source URL.');
@@ -337,12 +337,12 @@ export class Newsroom {
   async run(workspace,job,topic,checkpoint,ensureTime) {
     const site=await this.site(workspace,job.siteId);
     const provider=this.domain.provider;
-    if (!provider.ready || !provider.newsCall || !this.store.workerActive) fail('Worker or writing provider unavailable.');
+    if (!provider.ready || !provider.newsCall || !this.store.workerActive) fail('Worker or writing provider unavailable.', 'unknown');
     if (job.newsDay && (!enabled(site) || site.publicationPaused || pkt(new Date()).slice(0,10)!==job.newsDay))
       fail('Daily News preparation paused or expired.');
     ensureTime(12*60000);
     const ask=async(stage,prompt,shape)=>{
-      if (!this.store.workerActive) fail('Worker lock lost.');
+      if (!this.store.workerActive) fail('Worker lock lost.', 'interrupted');
       await checkpoint({stage});
       const {value,usage}=await provider.newsCall(prompt,shape,stage==='news verification' || stage==='news final check');
       await checkpoint({usage:[...job.usage,{...usage,stage}]});
@@ -415,8 +415,8 @@ Write one original 170–300 word English analysis, with a specific heading. Do 
     }
     await this.store.transaction(async()=>{
       const current=await this.domain.need('topic',workspace,topic.id);
-      if (current.articleId) fail('News draft already exists.');
-      if ((await this.store.list('article',workspace,site.id)).some(a=>a.news && similarTitle(a.content.title,content.title))) fail('This story already has coverage.');
+      if (current.articleId) fail('News draft already exists.', 'duplicate');
+      if ((await this.store.list('article',workspace,site.id)).some(a=>a.news && similarTitle(a.content.title,content.title))) fail('This story already has coverage.', 'duplicate');
       const article={id:randomUUID(),topicId:topic.id,siteId:site.id,revision:1,status:'draft',approvedRevision:null,scheduledAt:null,
         createdAt:new Date().toISOString(),content,news};
       if (job.newsDay) {
@@ -430,7 +430,7 @@ Write one original 170–300 word English analysis, with a specific heading. Do 
       }
       await this.store.put('article',workspace,site.id,article);
       await this.store.put('topic',workspace,site.id,{...current,articleId:article.id,status:job.newsDay?'approved':'review'});
-      await checkpoint({status:'completed',stage:job.newsDay?'verified for daily release':'human news review',articleId:article.id,completedAt:new Date().toISOString()});
+      await checkpoint({status:'completed',error:null,failure:null,providerError:null,stage:job.newsDay?'verified for daily release':'human news review',articleId:article.id,completedAt:new Date().toISOString()});
       await this.store.audit(workspace,site.id,job.newsDay?'news.automatic_verified':'news.review_required',article.id);
     },workspace);
   }

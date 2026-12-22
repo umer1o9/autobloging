@@ -119,7 +119,8 @@ test('missing key, budget exhaustion, failed jobs and theme exhaustion do not tr
   await domain.automate(); await domain.automate();
   assert.equal((await list('job')).length, 1);
   assert.equal((await list('job'))[0].attempts, 1);
-  assert.equal((await list('job'))[0].status, 'queued');
+  assert.equal((await list('job'))[0].status, 'failed');
+  assert.equal((await list('job'))[0].failure.retryable, false);
   await assert.rejects(() => domain.configureAutomation('other', site.id, { enabled: true, mode: 'automatic', themes: [] }), /Not found/);
 });
 test('failed discovery retries once before one fresh job, then stops', async t => {
@@ -170,49 +171,53 @@ test('daily Karachi slots prepare early, publish at the due time once and respec
   await domain.automate(tick('09:00'));
   assert.equal((await list('job')).length, count);
 });
-test('daily writing failure waits ten minutes, retries the draft and rewrites once with the exact same title', async t => {
-  const { domain, site, store, list, calls } = await setup(t, {reviewCapacity:1});
+test('daily writing validation rejection is terminal and retains recorded issues', async t => {
+  const { domain, site, store, list } = await setup(t, {reviewCapacity:1});
   const workspace = 'automation-test';
   await domain.configureAutomation(workspace, site.id, { enabled: true, mode: 'automatic', daily: schedule });
-  const tick = new Date('2030-01-10T03:00Z');
-  await domain.automate(tick);
+  await domain.automate(new Date('2030-01-10T03:00Z'));
   const [job] = await list('job');
-  const drafts = [];
-  domain.provider.write = async (topic,site,research,errors,model,draft) => {
-    drafts.push(draft);
-    return {article: drafts.length <= 4 ? validArticle({sections:[]}) : validArticle()};
-  };
+  let writes = 0;
+  domain.provider.write = async () => { writes++; return {article:validArticle({sections:[]})}; };
   await domain.runJob(workspace,job.id);
-  const waiting = await store.get('job',workspace,job.id);
-  assert.equal(Date.parse(waiting.retryAt)-Date.parse(waiting.retryScheduledAt),600000);
-  assert.equal(drafts.length,3);
-  await domain.runJob(workspace,job.id);
-  assert.equal(drafts.length,3);
-  await store.put('job',workspace,site.id,{...waiting,retryAt:new Date(0).toISOString()});
-  await domain.runJob(workspace,job.id);
-  assert.equal(drafts.length,4);
-  assert.ok(drafts[3]);
-  const fresh = (await list('job')).find(j => j.rewriteOf === job.id);
-  assert.equal(fresh.topicId,job.topicId);
-  assert.equal(fresh.dailySlot,job.dailySlot);
-  await domain.runJob(workspace,fresh.id);
-  assert.equal(drafts.length,5);
-  assert.equal(drafts[4],undefined);
-  assert.equal(calls(),1);
-  assert.equal((await list('article')).length,1);
-  assert.equal((await list('article'))[0].content.title,(await list('topic'))[0].title);
-  await domain.automate(tick);
-  assert.equal((await domain.publishDue(tick)).published,1);
-  assert.equal((await list('job')).length,2);
+  const failed = await store.get('job',workspace,job.id);
+  assert.equal(writes,3);
+  assert.equal(failed.status,'failed');
+  assert.equal(failed.failure.code,'draft_validation');
+  assert.equal(failed.failure.retryable,false);
+  assert.ok(failed.failure.details.some(detail => /900 words/.test(detail)));
+  assert.ok(!failed.rewriteId && !failed.retryAt);
+  assert.equal((await list('job')).length,1);
 });
-test('rewrite respects the budget even after an interrupted retry', async t => {
-  const { domain, config, site, store, list } = await setup(t,{monthlyBudget:1});
+test('interrupted paid call needs review and never queues another paid job', async t => {
+  const { domain, config, site, store, list } = await setup(t);
   await config(); await domain.automate();
   const [job] = await list('job');
   await store.put('job','automation-test',site.id,{...job,status:'running',retryScheduledAt:new Date().toISOString()});
   await domain.recoverInterrupted();
+  const [failed] = await list('job');
   assert.equal((await list('job')).length,1);
-  assert.match((await list('job'))[0].error,/budget/);
+  assert.equal(failed.failure.code,'interrupted');
+  assert.equal(failed.failure.retryable,false);
+  assert.match(failed.error,/Check provider billing/);
+});
+test('technical rerun keeps the topic, links the replacement, and refuses duplicates', async t => {
+  const { domain, config, site, store, list } = await setup(t);
+  const workspace = 'automation-test';
+  await config(); await domain.automate();
+  const [job] = await list('job');
+  const topic = await store.get('topic',workspace,job.topicId);
+  await store.put('topic',workspace,site.id,{...topic,status:'failed'});
+  const failed = {...job,status:'failed',error:'Another article already answers this question.'};
+  await store.put('job',workspace,site.id,failed);
+  await assert.rejects(() => domain.retryTechnicalJob(workspace,job.id), /Only failed, retryable technical jobs/);
+  await store.put('job',workspace,site.id,{...failed,error:'Google Gemini network request failed or timed out.'});
+  const fresh = await domain.retryTechnicalJob(workspace,job.id);
+  assert.equal(fresh.topicId,job.topicId);
+  assert.equal(fresh.rewriteOf,job.id);
+  assert.equal(fresh.status,'queued');
+  assert.equal((await store.get('job',workspace,job.id)).rewriteId,fresh.id);
+  await assert.rejects(() => domain.retryTechnicalJob(workspace,job.id), /Only failed, retryable technical jobs/);
 });
 test('existing Taaweel automatic setup adopts the daily plan once and honors opting out', async t => {
   const { store, domain, site } = await setup(t);

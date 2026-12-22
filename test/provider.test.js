@@ -31,6 +31,14 @@ test('website discovery extracts the selected topic from grounded research', asy
   assert.equal(result.sources.length, 2);
   assert.equal(calls, 2); assert.equal(result.usages.length, 2);
 });
+test('Taaweel discovery records separate rejection counts and usage without starting external research',async()=>{
+  const url='https://taaweel.snapkodex.com/docs';
+  const candidates=[{title:'Existing article title',sourceUrls:[url]},{title:'Explore an original question',sourceUrls:[]},{title:'x'}];
+  const provider=createProvider(env,async()=>Response.json({candidates:[{finishReason:'STOP',content:{parts:[{text:JSON.stringify({candidates})}]}}]}));
+  await assert.rejects(()=>provider.research({autoDiscover:true,existingTitles:['Existing article title']},
+    {url,websiteCatalog:[{url,title:'Manual'}]},env.GEMINI_RESEARCH_MODEL),err=>
+    err.message.includes('invalid titles 1, duplicate topics 1, missing catalog sources 1') && err.usages.length===1);
+});
 test('research broadens the query once when the first pass has too few independent sources', async () => {
   let calls = 0;
   const provider = createProvider(env, async (_url, options) => {

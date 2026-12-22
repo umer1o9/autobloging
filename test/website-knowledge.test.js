@@ -98,13 +98,14 @@ test('Taaweel discovers editorial topics from the sitemap and publishes only cap
   const article = validArticle({ internalLinks: approvedLinks, metaDescription: 'A short guide to checking the context around a verse.' });
   article.callToAction.url = approvedLinks[0].url;
   article.references = [{ title: 'Taaweel research method', url: docs, evidence: 'Describes the site’s method.' }, { title: 'Primary account', url: external, evidence: 'Independent evidence for context.' }];
-  article.sections[0].paragraphs[0] += ' [ref:1] [ref:2]';
+  article.sections[0].paragraphs[0] += ' Research method [ref:1] [ref:2]';
   const provider = createProvider({ ALLOW_PAID_GENERATION: 'true', GEMINI_API_KEY: 'test' }, async (_url, options) => {
     const prompt = JSON.parse(options.body).contents[0].parts[0].text;
     let text, groundingChunks = [];
-    if (prompt.includes('SELECTED_TOPIC_JSON')) {
+    if (prompt.startsWith('Select three distinct')) {
       assert.ok(prompt.includes(docs));
-      text = `SELECTED_TOPIC_JSON: ${JSON.stringify({ title: 'How do you document verse context?', query: 'document verse context', brief: 'A worked Taaweel example.', sourceUrls: [docs, 'https://example.org/fabricated'] })}`;
+      assert.deepEqual(JSON.parse(options.body).generationConfig.responseJsonSchema.properties.candidates.items.properties.sourceUrls.items.enum.includes(docs),true);
+      text = JSON.stringify({candidates:[{ title: 'How do you document verse context?', query: 'document verse context', brief: 'A worked Taaweel example.', sourceUrls: [docs, 'https://example.org/fabricated'] }]});
     } else if (prompt.startsWith('Research')) {
       assert.ok(prompt.includes('Taaweel method software integrations'));
       text = 'Synthetic grounded memo.';
@@ -150,6 +151,7 @@ test('Taaweel discovers editorial topics from the sitemap and publishes only cap
   assert.equal(completed.research.sources.find(source => source.url === docs).kind, 'first_party');
   const saved = await store.get('topic', workspace, queued.id);
   const detail = await domain.articleDetail(workspace, saved.articleId);
+  assert.ok(detail.contextLinks.some(link=>link.url===docs && link.context));
   assert.match(detail.html, /href="#article-reference-1"/);
   assert.match(detail.html, /id="article-reference-1" value="1"><a href="https:\/\/taaweel.snapkodex.com\/docs\/02-method"/);
 });

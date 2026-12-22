@@ -205,3 +205,16 @@ test('corrupt saved state does not break calendar startup', async () => {
   const { api } = await harness({ url: '/calendar', storage: new Map([['autoblog:calendar:v1:workspace-one', 'null']]) });
   assert.equal(api.state().site, ''); assert.match(api.state().month, /^\d{4}-\d{2}$/);
 });
+
+test('failure tags distinguish duplicate jobs and editorial rejection and escape reasons', async () => {
+  const records = fixtures();
+  records.jobs.push({id:'j-dupe', topicId:'unwritten', siteId:'s1', status:'failed', stage:'research failed', createdAt:'2026-10-25T00:00:00Z', failure:{category:'duplicate',message:'Duplicate <script>alert(1)</script>',retryable:false}});
+  records.articles.push({id:'a-rejected',topicId:'t-r',siteId:'s1',title:'Rejected article',status:'rejected',createdAt:'2026-10-25T00:00:00Z',rejectionReason:'Insufficient sources'});
+  const {api} = await harness({records});
+  const html = api.calendar();
+  assert.match(html,/Duplicate topic/);
+  assert.match(html,/Editorial rejection/);
+  assert.match(html,/Insufficient sources/);
+  assert.match(html,/Duplicate &lt;script&gt;/);
+  assert.doesNotMatch(html,/Duplicate <script>/);
+});

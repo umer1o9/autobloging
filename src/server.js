@@ -1,3 +1,4 @@
+import { recordedFailure } from './generation-failure.js';
 import { configureDailyNews, newsReadiness } from './daily-news.js';
 import { desks, voices } from './news.js';
 import http from 'node:http';
@@ -189,7 +190,7 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
             ...a, title: content.title, slug: content.slug,
             linkedinPublished: socialPublished.linkedin.has(a.id), facebookPublished: socialPublished.facebook.has(a.id)
           }));
-          return send(res, 200, { user, sites, topics, articles, jobs: jobRecords.map(({ research, candidate, settings, websiteKnowledge, newsEvidence, assessment, analyses, sources, ...j }) => j), provider: { ready: provider.ready, models: provider.models, images: { configured: imageProvider.configured, defaults: imageProvider.defaults, models: imageProvider.models } } });
+          return send(res, 200, { user, sites, topics, articles, jobs: jobRecords.map(record => { const { research, candidate, settings, websiteKnowledge, newsEvidence, assessment, analyses, sources, ...j } = record; return { ...j, failure: recordedFailure(record) }; }), provider: { ready: provider.ready, models: provider.models, images: { configured: imageProvider.configured, defaults: imageProvider.defaults, models: imageProvider.models } } });
         }
         if (path === '/api/relay/connection' && method === 'PUT') {
           const { apiKey } = await body(req);
@@ -252,7 +253,11 @@ export async function createApp({ database = process.env.DATABASE_URL, origin = 
           // The elected worker picks up this durable queued job on its next tick.
           return send(res, 202, { job });
         }
-        if ((match = path.match(/^\/api\/jobs\/([^/]+)$/)) && method === 'GET') return send(res, 200, { job: await domain.need('job', workspace, match[1]) });
+        if ((match = path.match(/^\/api\/jobs\/([^/]+)\/retry-technical$/)) && method === 'POST') return send(res, 201, { job: await domain.retryTechnicalJob(workspace, match[1]) });
+        if ((match = path.match(/^\/api\/jobs\/([^/]+)$/)) && method === 'GET') {
+          const job = await domain.need('job', workspace, match[1]);
+          return send(res, 200, { job: { ...job, failure: recordedFailure(job) } });
+        }
         if ((match = path.match(/^\/api\/articles\/([^/]+)$/))) {
           if (method === 'GET') return send(res, 200, { article: await domain.articleDetail(workspace, match[1]) });
           if (method === 'PUT') return send(res, 200, { article: await domain.saveArticle(workspace, match[1], await body(req)) });

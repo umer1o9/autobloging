@@ -40,3 +40,19 @@ test('cron refuses to dispatch paid work after losing its worker connection', as
   await assert.rejects(runWorkerOnce(store, domain, () => {}), /lock was lost/);
   assert.ok(!calls.includes('run'));
 });
+
+test('includes recovery and sync time in the cron deadline', async () => {
+  const {store,domain} = fixture();
+  let now = 1000, seenDeadline;
+  domain.syncWebsites = async () => { now += 200; };
+  domain.runJob = async (_workspace,_id,{deadlineAt}) => { seenDeadline = deadlineAt; };
+  await runWorkerOnce(store,domain,()=>{}, {clock:()=>now,budgetMs:300});
+  assert.equal(seenDeadline,1300);
+  now=1000;
+  domain.syncWebsites = async () => { now += 301; };
+  let called=false;
+  domain.runJob = async () => { called=true; };
+  const result=await runWorkerOnce(store,domain,()=>{}, {clock:()=>now,budgetMs:300});
+  assert.equal(called,false);
+  assert.equal(result.processed,0);
+});
