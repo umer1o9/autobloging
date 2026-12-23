@@ -332,8 +332,10 @@ export class Domain {
     const settings = site.imageGeneration || {};
     requireValue(['gemini', 'openai'].includes(settings.provider), 'Choose Gemini or OpenAI in Website settings before generating images.');
     requireValue(this.imageProvider.ready(settings.provider), `${settings.provider === 'openai' ? 'OpenAI' : 'Gemini'} image generation is not configured on this server.`, 503);
-    const taaweelCover = target === 'cover' && isTaaweel(site.url);
-    const prompt = this.imagePrompt(content, site, target, index, suppliedPrompt, taaweelCover);
+    const newsroomCover = target === 'cover' && content.searchIntent === 'news analysis';
+    const taaweelCover = target === 'cover' && !newsroomCover && isTaaweel(site.url);
+    const direction = newsroomCover ? suppliedPrompt + " Create an original editorial still life using objects relevant to the verified story. No reenactment of the reported event, identifiable people, lettering or headlines." : suppliedPrompt;
+    const prompt = this.imagePrompt(content, site, target, index, direction, taaweelCover);
     const aspectRatio = taaweelCover ? '1:1' : target === 'cover' ? '16:9' : '3:2';
     const generated = await this.imageProvider.generate({
       provider: settings.provider, model: settings.model, quality: settings.quality, aspectRatio, prompt,
@@ -341,7 +343,7 @@ export class Domain {
     });
     const planned = target === 'cover' ? content.coverImage : content.sections[index].image;
     const alt = planned?.alt || (target === 'cover' ? `Cover illustration for ${content.title}` : `Illustration for ${content.sections[index].heading}`);
-    return { image: { url: generated.url, alt, caption: planned?.caption || '', prompt, provider: settings.provider, model: settings.model, generatedAt: now() }, usage: generated.usage };
+    return { image: { url: generated.url, alt, caption: newsroomCover ? 'AI-generated editorial illustration.' : planned?.caption || '', prompt, provider: settings.provider, model: settings.model, generatedAt: now() }, usage: generated.usage };
   }
   async generateArticleImage(workspace, id, input) {
     const article = await this.need('article', workspace, id), site = await this.need('site', workspace, article.siteId);

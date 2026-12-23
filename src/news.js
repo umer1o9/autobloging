@@ -413,6 +413,13 @@ Write one original 170–300 word English analysis, with a specific heading. Do 
       news.day=job.newsDay;
       news.finalCheck=true;
     }
+    if (site.imageGeneration?.autoGenerate) {
+      ensureTime(3 * 60000);
+      await checkpoint({stage:'news cover image'});
+      const cover = await this.domain.createImage(content, site, 'cover', 0);
+      content.coverImage = cover.image;
+      await checkpoint({candidate:content, usage:[...job.usage,{...cover.usage,stage:'news cover image'}]});
+    }
     await this.store.transaction(async()=>{
       const current=await this.domain.need('topic',workspace,topic.id);
       if (current.articleId) fail('News draft already exists.', 'duplicate');

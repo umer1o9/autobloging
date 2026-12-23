@@ -261,3 +261,28 @@ test('manual pause persists across restarts and a stale automated story never ro
   await news.schedule(w,taaweelId,'19:00');
   assert.equal((await domain.publishDue(new Date('2026-12-23T14:00:00Z'))).published,0);
 });
+
+test('a verified news job with automatic images saves a full-width original cover', async t => {
+  const { domain, site, store } = await setup(t);
+  await domain.saveSite('workspace', website({
+    url: site.url, approvedLinks: [], imageProvider: 'gemini', autoGenerateImages: true
+  }), site.id);
+  const url = 'https://example.org/media/test-news.webp';
+  domain.imageProvider = {
+    ready: () => true,
+    generate: async options => {
+      assert.equal(options.aspectRatio, '16:9');
+      assert.equal(options.taaweelCoverTitle, undefined);
+      assert.match(options.prompt, /original editorial still life/);
+      return { url, usage: { provider: 'gemini' } };
+    }
+  };
+  const queued = await domain.news.queue('workspace', site.id, input);
+  await domain.runJob('workspace', queued.id);
+  const job = await store.get('job', 'workspace', queued.id);
+  assert.equal(job.status, 'completed', job.error);
+  assert.equal(job.usage.at(-1).stage, 'news cover image');
+  const article = await domain.articleDetail('workspace', job.articleId);
+  assert.equal(article.content.coverImage.url, url);
+  assert.match(article.html, /AI-generated editorial illustration/);
+});
