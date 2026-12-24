@@ -1,3 +1,4 @@
+import { voices } from './news-voices.js';
 import { isTaaweel, classify } from './taaweel.js';
 
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -117,14 +118,19 @@ export function renderArticle(a, news) {
   const summary = a.visualSummary.steps.length ? `<aside class="visual-summary"><div class="content-label">Visual summary</div><h2>${e(a.visualSummary.title)}</h2>${a.visualSummary.description ? `<p>${e(a.visualSummary.description)}</p>` : ''}<ol>${a.visualSummary.steps.map((step, index) => `<li><b>${index + 1}</b><div><strong>${e(step.title)}</strong><span>${e(step.description)}</span></div></li>`).join('')}</ol>${a.visualSummary.caption ? `<small>${e(a.visualSummary.caption)}</small>` : ''}</aside>` : '';
   const table = a.table.headers.length ? `${a.table.title ? `<h2 id="${e(id(a.table.title))}">${e(a.table.title)}</h2>` : ''}${a.table.intro ? `<p>${e(a.table.intro)}</p>` : ''}<div class="article-table-wrap"><table><thead><tr>${a.table.headers.map(h => `<th scope="col">${e(h)}</th>`).join('')}</tr></thead><tbody>${a.table.rows.map(r => `<tr>${r.map(c => `<td>${e(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '';
   if (news) {
+    // Newsroom drafts and the editor use report, three ordered voices, then verification.
+    const contributors = a.sections.length === voices.length + 2 ? voices : [];
+    const profileLink = voice => `<a href="#voice-${voice.id}">${e(voice.penName)}</a>`;
+    const credits = contributors.length ? `<p class="news-contributors">Analysis by ${contributors.map(profileLink).join(', ')} · Taaweel’s AI-assisted editorial voices</p>` : '';
+    const profiles = contributors.length ? `<aside aria-label="About the editorial voices"><h2>About the editorial voices</h2>${contributors.map(voice => `<section id="voice-${voice.id}"><h3>About ${e(voice.penName)}</h3><p><strong>${e(voice.name)} · ${e(voice.beat)}</strong></p><p>${e(voice.bio)}</p></section>`).join('')}</aside>` : '';
     const resources = a.internalLinks.map(l=>`<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('');
     const corrections = news.corrections.map(c=>`<p><strong>Correction · ${e(c.date.slice(0,10))}</strong> ${e(c.note)}</p>`).join('');
     return `<article class="autoblog-article"><div class="article-category">News · ${e(news.desk)}</div>
-      <h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage,'cover-image')}${corrections}
-      ${a.sections.map(s=>`<section><h2>${e(s.heading)}</h2>${s.paragraphs.map(p=>`<p>${prose(p)}</p>`).join('')}</section>`).join('')}
+      <h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${credits}${figure(a.coverImage,'cover-image')}${corrections}
+      ${a.sections.map((s,i)=>`<section><h2>${e(s.heading)}</h2>${contributors[i-1] ? `<p><strong>Analysis by ${profileLink(contributors[i-1])}</strong> · ${e(contributors[i-1].beat)}</p>` : ''}${s.paragraphs.map(p=>`<p>${prose(p)}</p>`).join('')}</section>`).join('')}
       ${resources ? `<section><h2>Explore Taaweel</h2><ul>${resources}</ul></section>` : ''}
       <section class="article-references"><h2>References</h2><ol>${references}</ol></section>
-      <a href="https://taaweel.snapkodex.com/forum">Visit the Taaweel forum</a></article>`;
+      <a href="https://taaweel.snapkodex.com/forum">Visit the Taaweel forum</a>${profiles}</article>`;
   }
   return `<article class="autoblog-article"><div class="article-category">${e(a.category)}</div><h1>${e(a.title)}</h1><p class="byline">By ${e(a.author)}</p>${figure(a.coverImage, 'cover-image')}<aside class="quick-answer"><div class="content-label">Quick answer</div><p class="direct-answer">${e(a.directAnswer)}</p></aside>${summary}<nav class="article-toc" aria-label="Table of contents"><h2>In this article</h2><ol>${toc}</ol></nav>${a.sections.map((s, sectionIndex) => `<section><h2 id="${e(id(s.heading) || `section-${sectionIndex + 1}`)}">${e(s.heading)}</h2>${figure(s.image)}${s.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(s.bullets)}${s.subsections.map((sub, subIndex) => `<section class="article-subsection"><h3 id="${e(id(sub.heading) || `subsection-${sectionIndex + 1}-${subIndex + 1}`)}">${e(sub.heading)}</h3>${sub.paragraphs.map(p => `<p>${prose(p)}</p>`).join('')}${list(sub.bullets)}</section>`).join('')}</section>`).join('')}${table}<section class="article-faqs"><h2>Frequently asked questions</h2>${a.faqs.map(f => `<details open><summary>${e(f.question)}</summary><p>${e(f.answer)}</p></details>`).join('')}</section><section class="related-resources"><h2>Related resources</h2><ul>${a.internalLinks.filter(l => httpUrl(l.url)).map(l => `<li><a href="${e(l.url)}">${e(l.title)}</a></li>`).join('')}</ul></section><section class="article-references"><h2>References</h2><ol>${references}</ol></section><aside class="author-profile"><h2>About ${e(a.authorBio.name)}</h2><p>${e(a.authorBio.bio)}</p></aside><aside class="article-cta"><h2>${e(a.callToAction.heading)}</h2><p>${e(a.callToAction.description)}</p><a href="${e(a.callToAction.url)}">${e(a.callToAction.label)}</a></aside></article>`;
 }

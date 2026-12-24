@@ -21,3 +21,15 @@ test('contextual website links escape labels and URLs, avoid partial words and l
   assert.doesNotMatch(html, /<script>|javascript:/);
   assert.match(html, /class="related-resources"/);
 });
+
+test('published newsroom sections credit their respective voices and link to their profiles', () => {
+  const article = { sections: ['Report', 'Evidence', 'Power', 'Communities', 'Verification'].map(heading => ({ heading, paragraphs: ['Story text'] })) };
+  const html = renderArticle(article, { desk: 'Science', corrections: [] });
+  for (const [heading, name] of [['Evidence', 'Arshad'], ['Power', 'Maryam'], ['Communities', 'Zain']]) {
+    assert.ok(html.includes('<h2>' + heading + '</h2><p><strong>Analysis by <a href="#voice-' + name.toLowerCase() + '">' + name + '</a>'));
+    assert.ok(html.includes('id="voice-' + name.toLowerCase() + '"><h3>About ' + name));
+  }
+  assert.match(html, /AI-assisted editorial voices/);
+  assert.ok(html.indexOf('About Arshad') > html.indexOf('<h2>References'));
+  assert.doesNotMatch(renderArticle(article), /About Arshad/);
+});

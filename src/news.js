@@ -7,11 +7,8 @@ import { classify, isTaaweel, similarTitle, tokens, verseUrl, scriptureLocator }
 import { normalizeArticle, words, citedReferenceNumbers } from './content.js';
 
 export const desks = ['World affairs','Geopolitics','Science','Medicine and health','Society and culture','Technology and AI','Economy and justice','Environment'];
-export const voices = [
-  { name:'Burhān', brief:'Examine the primary evidence, methods, limitations, confounding and uncertainty. Use crisp, measured prose. Distinguish correlation from causation. Never force a scientific discovery into scripture.' },
-  { name:'Hikmah', brief:'Ask what hidden assumption makes this development possible. Trace incentives, power, second-order consequences and a strong counterargument. Write reflectively without announcing a philosophical perspective.' },
-  { name:'Basīrah', brief:'Follow a concrete human consequence over time for families, communities or future generations. Write empathetically without announcing a psychological perspective. No invented anecdotes, diagnoses or unsupported neurological claims.' }
-];
+export { voices } from './news-voices.js';
+import { voices } from './news-voices.js';
 const clean = text => String(text || '').replace(/\s+/gu,' ').trim();
 const fail = (message, failureCode = 'editorial_rejection') => { throw Object.assign(new Error(message),{status:400,safe:true,failureCode}); };
 const urlOf = value => {
